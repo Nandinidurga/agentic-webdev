@@ -100,6 +100,8 @@ def is_backend_error(err: Any) -> bool:
         rule = str(err.get("rule", "")).lower()
         msg = str(err.get("message", "")).lower()
 
+        if not file.startswith("/server") and any(file == fe.lower() or (file.endswith(fe.lower()) and not file.startswith("/server")) for fe in REQUIRED_FRONTEND_FILES if fe != "/package.json" or file in ["/package.json", "package.json"]):
+            return False
         if rule == "route-contract":
             return True
         if "/server" in file or file.endswith("server.js") or "server" in file:
@@ -120,8 +122,9 @@ def extract_files_from_errors(errors: list[Any], default_files: list[str]) -> li
             f = str(err.get("file", "")).strip()
             if f and f != "general":
                 norm = f if f.startswith("/") else f"/{f}"
-                named_files.add(norm)
-            elif err.get("rule") == "route-contract":
+                if norm in default_files:
+                    named_files.add(norm)
+            elif err.get("rule") == "route-contract" and "/server.js" in default_files:
                 named_files.add("/server.js")
     if not named_files:
         return list(default_files)

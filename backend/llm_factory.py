@@ -32,7 +32,7 @@ class ResilientLLM:
                     if match_ms:
                         wait_sec = (int(match_ms.group(1)) / 1000.0) + 0.5
                     
-                    if wait_sec <= 5.0:
+                    if wait_sec <= 35.0:
                         print(f"\n[ResilientLLM] Primary model requested brief rate-limit backoff ({wait_sec:.1f}s). Retrying...", flush=True)
                         time.sleep(wait_sec)
                         return self.primary.invoke(messages, **kwargs)
@@ -100,6 +100,9 @@ def get_llm(temperature: float = 0.2):
             print(f"[LLM Factory] Groq init failed: {e}. Will rely on Gemini.", flush=True)
 
     # Return multi-provider ResilientLLM or appropriate active instance
+    if provider == "groq" and groq_llm:
+        print(f"[LLM Factory] Using Groq Cloud ({groq_model}) [max_tokens={max_tokens}]", flush=True)
+        return ResilientLLM(primary_llm=groq_llm, fallback_llm=None)
     if groq_llm and gemini_llm:
         print(f"[LLM Factory] Resilient Pipeline: Primary Groq ({os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b')}) -> Fallback Gemini ({gemini_model}) [max_tokens={max_tokens}]", flush=True)
         return ResilientLLM(primary_llm=groq_llm, fallback_llm=gemini_llm)
