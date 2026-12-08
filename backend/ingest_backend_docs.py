@@ -40,9 +40,9 @@ def ingest_backend_docs():
         print("No chunks extracted. Aborting.", flush=True)
         return
 
-    print(f"Initializing local HuggingFace embedding model...", flush=True)
-    from langchain_huggingface import HuggingFaceEmbeddings
-    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+    print(f"Initializing Google Gemini embedding model...", flush=True)
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+    embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
 
     print(f"Adding {len(all_chunks)} backend chunks into existing ChromaDB at {CHROMA_DB_DIR}...", flush=True)
     vectorstore = Chroma(persist_directory=CHROMA_DB_DIR, embedding_function=embeddings)

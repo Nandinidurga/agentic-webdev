@@ -1,9 +1,12 @@
-from typing import TypedDict, List, Dict, Any, Optional
+from typing import TypedDict, List, Dict, Any
+
 
 class AgentState(TypedDict, total=False):
     prompt: str
+    existing_files: Dict[str, str]
     plan: str
     api_spec: List[Dict[str, Any]]
+    demo_spec: Dict[str, Any]
     context: str
     code: str
     backend_files: Dict[str, str]
@@ -13,4 +16,3 @@ class AgentState(TypedDict, total=False):
     backend_test_results: str
     errors: str
     iteration: int
-

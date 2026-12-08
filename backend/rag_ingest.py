@@ -48,9 +48,9 @@ def ingest_docs():
         print("No content could be extracted.")
         return
 
-    print("Initializing embedding model (HuggingFace Local)...")
-    from langchain_huggingface import HuggingFaceEmbeddings
-    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+    print("Initializing embedding model (Google Gemini)...")
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+    embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
     
     print(f"Storing {len(all_chunks)} chunks in ChromaDB at {CHROMA_DB_DIR} in batches to avoid rate limits...")
     

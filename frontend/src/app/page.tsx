@@ -9,7 +9,6 @@ import {
   SandpackFileExplorer
 } from "@codesandbox/sandpack-react";
 import { 
-  Layers, 
   Server, 
   Terminal, 
   Play, 
@@ -19,15 +18,19 @@ import {
   Copy, 
   Check, 
   ChevronRight, 
-  ExternalLink,
-  Code2,
-  Cpu,
-  FileCode,
-  Send,
-  Zap,
-  RefreshCw,
-  Eye
+  Code2, 
+  Cpu, 
+  FileCode, 
+  Send, 
+  Zap, 
+  RefreshCw, 
+  Eye,
+  Columns2,
+  PanelRightClose,
+  PanelRightOpen
 } from "lucide-react";
+import { buildZipBlob } from "../lib/zipExporter";
+import DemoPreview, { DemoSpec } from "../components/DemoPreview";
 
 interface ApiEndpoint {
   method: string;
@@ -110,8 +113,16 @@ export default function Home() {
   const [messages, setMessages] = useState<{ role: string; text: string; details?: any }[]>([]);
   const [files, setFiles] = useState<Record<string, string> | null>(null);
   const [rawFiles, setRawFiles] = useState<Record<string, string> | null>(null);
-  const [backendFiles, setBackendFiles] = useState<Record<string, string>>({});
-  const [frontendFiles, setFrontendFiles] = useState<Record<string, string>>({});
+  const [demoPreview, setDemoPreview] = useState<{
+    prompt: string;
+    plan: string;
+    api_spec: ApiEndpoint[];
+    demo_spec: DemoSpec;
+  } | null>(null);
+  const [refineMode, setRefineMode] = useState<boolean>(true);
+  const [previewLayout, setPreviewLayout] = useState<"preview" | "split" | "code">("preview");
+  const [showChat, setShowChat] = useState<boolean>(true);
+  const [sandpackKey, setSandpackKey] = useState<number>(0);
   const [apiSpec, setApiSpec] = useState<ApiEndpoint[]>([]);
   const [plan, setPlan] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"preview" | "backend" | "plan">("preview");
@@ -121,83 +132,73 @@ export default function Home() {
   const [copiedServerCode, setCopiedServerCode] = useState(false);
   const [template, setTemplate] = useState<"react" | "vanilla">("react");
   const [dependencies, setDependencies] = useState<Record<string, string>>({
-    "lucide-react": "latest",
-    "tailwindcss": "latest"
+    "lucide-react": "latest"
   });
 
   const presetPrompts = [
-    "Task & Priority Tracker with categories, due dates, and completion status",
-    "Real-time Crypto & Stock Watchlist with portfolio calculator",
-    "E-Commerce Product Catalog with cart, filters, and checkout simulation",
-    "Personal Fitness & Workout Log with daily stats and routines"
+    "Hospital Clinic Portal with patient records, doctor schedules, appointment booking, and revenue analytics",
+    "Multi-Vendor E-Commerce Marketplace with product catalog, shopping cart, order management, and sales charts",
+    "SaaS CRM & Sales Pipeline with lead stages, deal tracker, customer profiles, and conversion dashboard",
+    "University Learning Management System (LMS) with courses, student enrollments, assignments, and grade analytics"
   ];
 
-  const handleGenerate = async (customPrompt?: string) => {
-    const promptToUse = (customPrompt || prompt).trim() || presetPrompts[0];
-    if (!promptToUse) return;
-    
-    setLoading(true);
-    setStatusStep("Planning full-stack architecture...");
-    setMessages(prev => [...prev, { role: 'user', text: promptToUse }]);
-    
-    try {
-      // Step-by-step progress simulation while waiting for LangGraph
-      const stepTimer1 = setTimeout(() => setStatusStep("Synthesizing technical documentation & RAG context..."), 2500);
-      const stepTimer2 = setTimeout(() => setStatusStep("Generating Express.js REST API & React components..."), 6000);
-      const stepTimer3 = setTimeout(() => setStatusStep("Running Reviewer Agent verification & self-healing..."), 12000);
+  const callBackendEndpoints = async (path: string, payload: Record<string, unknown>) => {
+    const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
+    const candidateUrls = Array.from(new Set([
+      `http://${host}:8000${path}`,
+      `http://localhost:8000${path}`,
+      `http://127.0.0.1:8000${path}`,
+    ]));
 
-      // Attempt multiple direct backend endpoints
-      const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
-      const candidateEndpoints = Array.from(new Set([
-        `http://${host}:8000/generate`,
-        "http://localhost:8000/generate",
-        "http://127.0.0.1:8000/generate"
-      ]));
-
-      let data: any = null;
-      let lastError: any = null;
-
-      for (const endpointUrl of candidateEndpoints) {
-        try {
-          const res = await fetch(endpointUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: promptToUse }),
-          });
-
-          const resData = await res.json().catch(() => null);
-
-          if (res.ok && resData && resData.status !== "error") {
-            data = resData;
-            break;
-          } else {
-            const errMsg = resData?.detail || resData?.message || `Server returned ${res.status}: ${res.statusText}`;
-            lastError = new Error(errMsg);
-            // If FastAPI backend successfully replied with JSON error details, no need to retry other endpoints
-            if (resData && (resData.detail || resData.message)) {
-              break;
-            }
-          }
-        } catch (err: any) {
-          lastError = err;
+    let lastError: any = null;
+    for (const url of candidateUrls) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const resData = await res.json().catch(() => null);
+        if (res.ok && resData && resData.status !== "error") {
+          return resData;
         }
+        const errMsg = resData?.detail || resData?.message || `Server returned ${res.status}: ${res.statusText}`;
+        lastError = new Error(errMsg);
+        if (resData && (resData.detail || resData.message)) {
+          break;
+        }
+      } catch (err: any) {
+        lastError = err;
       }
+    }
+    throw lastError || new Error("Failed to connect to backend on port 8000. Please ensure the Python server is running: uvicorn main:app --reload --port 8000");
+  };
+
+  const runFullGeneration = async (payload: {
+    prompt: string;
+    existing_files?: Record<string, string>;
+    approved_plan?: string;
+    approved_api_spec?: ApiEndpoint[];
+    approved_demo_spec?: DemoSpec;
+  }) => {
+    setLoading(true);
+    setStatusStep("Retrieving React & Express RAG architecture patterns...");
+
+    const stepTimer1 = setTimeout(() => setStatusStep("Generating Express APIs & modular React + Tailwind components..."), 3500);
+    const stepTimer2 = setTimeout(() => setStatusStep("Running Node syntax check & self-healing verification..."), 12000);
+
+    try {
+      const data = await callBackendEndpoints("/generate", payload);
 
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
-      clearTimeout(stepTimer3);
 
-      if (!data) {
-        throw lastError || new Error("Failed to connect to backend on port 8000. Please ensure the Python server is running: uvicorn main:app --reload --port 8000");
-      }
-      
-      const fileCount = Object.keys(data.files || {}).length;
       const backendCount = Object.keys(data.backend_files || {}).length;
       const frontendCount = Object.keys(data.frontend_files || {}).length;
-      
+
       setMessages(prev => [...prev, {
-        role: 'agent', 
-        text: `Full-Stack generation complete!\n• Created ${backendCount} Backend files (Node.js/Express)\n• Created ${frontendCount} Frontend files (React + Tailwind)\n• Configured ${data.api_spec?.length || 0} REST API Endpoints`,
+        role: 'agent',
+        text: `Full-Stack generation complete!\n• Created ${backendCount} Backend files (Node.js/Express)\n• Created ${frontendCount} Frontend files (Modular React + Tailwind)\n• Configured ${data.api_spec?.length || 0} REST API Endpoints`,
         details: {
           backendFiles: Object.keys(data.backend_files || {}),
           frontendFiles: Object.keys(data.frontend_files || {}),
@@ -205,10 +206,9 @@ export default function Home() {
         }
       }]);
 
+      setDemoPreview(null);
       setPlan(data.plan || "");
       setApiSpec(data.api_spec || []);
-      setBackendFiles(data.backend_files || {});
-      setFrontendFiles(data.frontend_files || {});
       setRawFiles(data.files || {});
 
       if (data.api_spec && data.api_spec.length > 0) {
@@ -223,8 +223,7 @@ export default function Home() {
 
         const formattedFiles: Record<string, string> = {};
         let parsedDependencies: Record<string, string> = {
-            "lucide-react": "latest",
-            "tailwindcss": "latest"
+            "lucide-react": "latest"
         };
 
         const parsePackageJson = (content: any): Record<string, string> => {
@@ -275,7 +274,13 @@ export default function Home() {
             if (lowerKey.endsWith('package.json')) {
                 const deps = parsePackageJson(value);
                 if (deps && Object.keys(deps).length > 0) {
-                    parsedDependencies = { ...parsedDependencies, ...deps };
+                    const filteredDeps: Record<string, string> = {};
+                    for (const [depName, depVer] of Object.entries(deps)) {
+                        if (!['react', 'react-dom', 'react-scripts', 'tailwindcss'].includes(depName.toLowerCase())) {
+                            filteredDeps[depName] = depVer;
+                        }
+                    }
+                    parsedDependencies = { ...parsedDependencies, ...filteredDeps };
                 }
                 continue; // Do not include package.json in Sandpack directly to avoid template conflicts
             }
@@ -323,11 +328,10 @@ export default function Home() {
                 fileContent = fileContent.replace(/useState\s*\(\s*\)/g, "useState([])");
                 fileContent = fileContent.replace(/useState\s*\(\s*undefined\s*\)/g, "useState([])");
 
-                // 2. Defensive array methods: map, filter, reduce, forEach, some, every, slice
-                // Automatically wraps `expenses.map(...)` -> `(expenses || []).map(...)`
-                const arrayMethodsRegex = /(?<![\)\w\?\]])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)\.(map|filter|reduce|forEach|some|every|slice)\(/g;
+                // 2. Defensive array-only methods (excludes .slice to preserve String.prototype.slice)
+                const arrayMethodsRegex = /(?<![\)\w\?\]])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)\.(map|filter|reduce|forEach|some|every)\(/g;
                 fileContent = fileContent.replace(arrayMethodsRegex, (m, varChain, method) => {
-                    if (['Array', 'React', 'Promise', 'Object'].includes(varChain.split('.')[0])) return m;
+                    if (['Array', 'React', 'Promise', 'Object', 'JSON', 'Math'].includes(varChain.split('.')[0])) return m;
                     return `(${varChain} || []).${method}(`;
                 });
 
@@ -338,12 +342,60 @@ export default function Home() {
                 });
             }
             
-            // Rewrite style imports in App.js
+            // Rewrite style imports in App.js & strip raw @tailwind / overflow:hidden in styles.css
             if (safeKey === '/App.js') {
                 fileContent = fileContent.replace(/import\s+['"](?:\.\/)?(?:index\.css|globals\.css)['"]\s*;?/g, "import './styles.css';");
             }
+            if (safeKey === '/styles.css') {
+                fileContent = fileContent
+                    .replace(/@tailwind\s+(?:base|components|utilities)\s*;/g, '')
+                    .replace(/overflow\s*:\s*hidden\s*;/g, 'overflow-x: hidden;');
+            }
 
             formattedFiles[safeKey] = fileContent;
+        }
+
+        // Compile real static Tailwind v4 CSS for all generated classes so Sandpack & CodeSandbox always render full styles
+        let compiledTailwindCss = "";
+        if (!isVanilla) {
+            try {
+                const twRes = await fetch("/api/compile-tailwind", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ files: formattedFiles }),
+                });
+                if (twRes.ok) {
+                    const twData = await twRes.json();
+                    if (twData?.css) {
+                        compiledTailwindCss = twData.css;
+                    }
+                }
+            } catch {
+                // Fallback to CDN if compile route is unavailable
+            }
+
+            if (compiledTailwindCss) {
+                formattedFiles['/styles.css'] = `${compiledTailwindCss}\n\n${formattedFiles['/styles.css'] || ''}`;
+            }
+
+            formattedFiles['/public/index.html'] = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agentic App Preview</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    ${compiledTailwindCss ? "" : '<script src="https://cdn.tailwindcss.com"></script>'}
+    <style>
+      body { font-family: 'Inter', system-ui, -apple-system, sans-serif; margin: 0; }
+    </style>
+  </head>
+  <body class="bg-slate-950 text-slate-100 antialiased">
+    <div id="root"></div>
+  </body>
+</html>`;
         }
 
         // Guarantee fallback mock API client if /App.js imports api but /services/api.js is missing
@@ -363,8 +415,14 @@ export default api;
         
         setDependencies(parsedDependencies);
         setFiles(formattedFiles);
+        if (compiledTailwindCss) {
+            setRawFiles(prev => prev ? { ...prev, '/styles.css': formattedFiles['/styles.css'] } : prev);
+        }
+        setSandpackKey(prev => prev + 1);
       }
     } catch (error: any) {
+      clearTimeout(stepTimer1);
+      clearTimeout(stepTimer2);
       console.error(error);
       const errMsg = error?.message || "Error connecting to AI Orchestrator backend.";
       setMessages(prev => [...prev, { 
@@ -374,8 +432,96 @@ export default api;
     } finally {
       setLoading(false);
       setStatusStep("");
+    }
+  };
+
+  const handleGenerate = async (customPrompt?: string) => {
+    if (loading) return;
+    const promptToUse = (customPrompt || prompt).trim() || presetPrompts[0];
+    if (!promptToUse) return;
+
+    if (!customPrompt) {
       setPrompt("");
     }
+
+    setMessages(prev => [...prev, { role: 'user', text: promptToUse }]);
+
+    const shouldRefineExisting = Boolean(!customPrompt && refineMode && rawFiles && Object.keys(rawFiles).length > 0);
+    if (shouldRefineExisting && rawFiles) {
+      await runFullGeneration({
+        prompt: promptToUse,
+        existing_files: rawFiles,
+      });
+      return;
+    }
+
+    // Step 1: Generate fast interactive Demo Blueprint first for user approval
+    const effectivePrompt = demoPreview && !customPrompt
+      ? `Original request: ${demoPreview.prompt}\n\nRequested demo changes: ${promptToUse}`
+      : promptToUse;
+
+    setLoading(true);
+    setStatusStep("Designing interactive demo blueprint & API contract...");
+    try {
+      const previewData = await callBackendEndpoints("/preview", {
+        prompt: effectivePrompt,
+      });
+
+      setFiles(null);
+      setDemoPreview({
+        prompt: effectivePrompt,
+        plan: previewData.plan || "",
+        api_spec: previewData.api_spec || [],
+        demo_spec: previewData.demo_spec || {
+          appName: "Application Demo",
+          tagline: effectivePrompt,
+          kpis: [],
+          views: [],
+          sampleRows: [],
+        },
+      });
+      setPlan(previewData.plan || "");
+      setApiSpec(previewData.api_spec || []);
+
+      const viewCount = previewData.demo_spec?.views?.length || 0;
+      const epCount = previewData.api_spec?.length || 0;
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        text: `Interactive Demo ready for "${previewData.demo_spec?.appName || 'your app'}" (${viewCount} UI views, ${epCount} REST APIs).\nReview the prototype on the left and click "Accept & Generate Full-Stack App", or type changes here to revise it first.`,
+      }]);
+    } catch (error: any) {
+      console.error(error);
+      const errMsg = error?.message || "Failed to generate demo preview.";
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        text: `Demo Preview Failed: ${errMsg}\n\nPlease ensure the Python FastAPI backend is running: \`uvicorn main:app --reload --port 8000\``,
+      }]);
+    } finally {
+      setLoading(false);
+      setStatusStep("");
+    }
+  };
+
+  const handleAcceptDemo = async () => {
+    if (!demoPreview || loading) return;
+    setMessages(prev => [...prev, {
+      role: 'user',
+      text: `Accepted demo for "${demoPreview.demo_spec.appName}". Build the full-stack application.`,
+    }]);
+    await runFullGeneration({
+      prompt: demoPreview.prompt,
+      approved_plan: demoPreview.plan,
+      approved_api_spec: demoPreview.api_spec,
+      approved_demo_spec: demoPreview.demo_spec,
+    });
+  };
+
+  const handleCancelDemo = () => {
+    setDemoPreview(null);
+    setMessages(prev => [...prev, {
+      role: 'agent',
+      text: "Demo cancelled. Enter a new prompt or pick a preset whenever you're ready.",
+    }]);
   };
 
   const handleTestEndpoint = async (endpoint: ApiEndpoint) => {
@@ -444,22 +590,45 @@ export default api;
 
   const downloadFullstackProject = () => {
     if (!rawFiles) return;
-    const projectData = {
-      name: "agentic-fullstack-app",
-      generatedAt: new Date().toISOString(),
-      files: rawFiles,
-      apiSpec: apiSpec,
-      instructions: {
-        backend: "Run `cd server && npm install && npm start` or `node server.js`",
-        frontend: "Run `npm install && npm start`"
+    const zipEntries: Record<string, string> = {};
+
+    for (const [rawPath, content] of Object.entries(rawFiles)) {
+      const norm = rawPath.replace(/^\/+/, "");
+      const lower = norm.toLowerCase();
+      if (lower === "readme.md") {
+        zipEntries["README.md"] = content;
+      } else if (lower === "server.js") {
+        zipEntries["server/server.js"] = content;
+      } else if (lower.startsWith("server/")) {
+        zipEntries[norm] = content;
+      } else if (lower === "package.json") {
+        zipEntries["client/package.json"] = content;
+      } else {
+        zipEntries[`client/src/${norm}`] = content;
       }
-    };
-    
-    const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: "application/json" });
+    }
+
+    if (!zipEntries["client/package.json"]) {
+      zipEntries["client/package.json"] = JSON.stringify(
+        {
+          name: "agentic-client",
+          version: "1.0.0",
+          private: true,
+          dependencies: { react: "^19.0.0", "react-dom": "^19.0.0", "react-scripts": "5.0.1", "lucide-react": "latest" },
+          scripts: { start: "react-scripts start", build: "react-scripts build" },
+        },
+        null,
+        2
+      );
+    }
+
+    zipEntries["api-spec.json"] = JSON.stringify(apiSpec, null, 2);
+
+    const blob = buildZipBlob(zipEntries);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `fullstack-app-${Date.now()}.json`;
+    a.download = `agentic-fullstack-app-${Date.now()}.zip`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -541,20 +710,27 @@ export default api;
               <button
                 onClick={downloadFullstackProject}
                 className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-medium text-gray-200 border border-gray-700 transition shadow-sm"
-                title="Download full-stack files as bundle"
+                title="Download full-stack files as ZIP bundle"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Export Project</span>
+                <span>Export ZIP</span>
               </button>
             )}
+            <button
+              onClick={() => setShowChat(prev => !prev)}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-gray-800/70 hover:bg-gray-700 text-xs font-medium text-gray-300 border border-gray-700/80 transition"
+              title={showChat ? "Hide AI Copilot sidebar for full-width preview" : "Show AI Copilot sidebar"}
+            >
+              {showChat ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
+            </button>
           </div>
         </header>
 
         {/* Dynamic Workspace Body */}
         <div className="flex-1 flex overflow-hidden relative">
           
-          {/* STATE 1: Empty state (No code generated yet) */}
-          {!files && (
+          {/* STATE 1: Empty state (No code generated and no active demo preview) */}
+          {!files && !demoPreview && (
             <div className="flex-1 flex items-center justify-center relative overflow-hidden bg-gradient-to-br from-[#0c0e17] via-[#121420] to-[#151829] p-8">
               <div className="max-w-xl w-full text-center space-y-6 relative z-10">
                 <div className="inline-flex p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 mb-2 shadow-inner">
@@ -593,38 +769,83 @@ export default api;
             </div>
           )}
 
+          {/* STATE 1B: Interactive Demo Blueprint Approval View */}
+          {!files && demoPreview && (
+            <DemoPreview
+              demoSpec={demoPreview.demo_spec}
+              apiSpec={demoPreview.api_spec}
+              loading={loading}
+              onAccept={handleAcceptDemo}
+              onCancel={handleCancelDemo}
+            />
+          )}
+
           {/* STATE 2: Tab 1 - Live App Preview (Sandpack React) */}
           {files && activeTab === "preview" && (
-            <div className="flex-1 h-full w-full">
-              <SandpackProvider
-                template={template}
-                theme="dark"
-                files={files}
-                customSetup={{
-                  dependencies
-                }}
-              >
-                <SandpackLayout style={{ display: 'flex', height: '100%', width: '100%', borderRadius: 0, border: 'none' }}>
-                  {/* Left: File Explorer & Code Editor */}
-                  <div style={{ display: 'flex', flex: 1, minWidth: '380px', borderRight: '1px solid #232738' }}>
-                    <SandpackFileExplorer style={{ width: '28%', minWidth: '160px', height: '100%' }} />
-                    <SandpackCodeEditor style={{ flex: 1, height: '100%' }} showLineNumbers showTabs closableTabs />
-                  </div>
-                  {/* Right: Live Interactive App Preview */}
-                  <div style={{ flex: 1.1, minWidth: '380px', height: '100%', display: 'flex', flexDirection: 'column' }}>
-                    <div className="h-8 bg-[#181b28] border-b border-gray-800 px-3 flex items-center justify-between text-[11px] text-gray-400">
-                      <div className="flex items-center space-x-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                        <span>Interactive React Preview</span>
+            <div className="flex-1 flex flex-col h-full w-full min-h-0">
+              {/* Preview Layout Toolbar */}
+              <div className="h-9 bg-[#181b28] border-b border-gray-800 px-3 flex items-center justify-between text-[11px] text-gray-400 shrink-0">
+                <div className="flex items-center space-x-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span className="font-medium text-gray-300">Interactive React + Tailwind Sandbox</span>
+                </div>
+
+                <div className="flex items-center bg-[#0e1017] p-0.5 rounded-lg border border-gray-800">
+                  <button
+                    onClick={() => setPreviewLayout("preview")}
+                    className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
+                      previewLayout === "preview" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    <Eye className="w-3 h-3" />
+                    <span>Full Preview</span>
+                  </button>
+                  <button
+                    onClick={() => setPreviewLayout("split")}
+                    className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
+                      previewLayout === "split" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>Split</span>
+                  </button>
+                  <button
+                    onClick={() => setPreviewLayout("code")}
+                    className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
+                      previewLayout === "code" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    <Code2 className="w-3 h-3" />
+                    <span>Code</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 w-full">
+                <SandpackProvider
+                  key={sandpackKey}
+                  template={template}
+                  theme="dark"
+                  files={files}
+                  customSetup={{
+                    dependencies
+                  }}
+                >
+                  <SandpackLayout style={{ display: 'flex', height: '100%', width: '100%', borderRadius: 0, border: 'none' }}>
+                    {previewLayout !== "preview" && (
+                      <div style={{ display: 'flex', flex: previewLayout === "code" ? 1 : 0.85, minWidth: '320px', height: '100%', borderRight: previewLayout === "split" ? '1px solid #232738' : 'none' }}>
+                        <SandpackFileExplorer style={{ width: '26%', minWidth: '150px', height: '100%' }} />
+                        <SandpackCodeEditor style={{ flex: 1, height: '100%' }} showLineNumbers showTabs closableTabs />
                       </div>
-                      <span className="text-[10px] text-gray-500">Live Browser Environment</span>
-                    </div>
-                    <div className="flex-1 h-full">
-                      <SandpackPreview style={{ height: 'calc(100% - 32px)' }} showNavigator />
-                    </div>
-                  </div>
-                </SandpackLayout>
-              </SandpackProvider>
+                    )}
+                    {previewLayout !== "code" && (
+                      <div style={{ flex: 1.25, minWidth: '380px', height: '100%', display: 'flex', flexDirection: 'column' }}>
+                        <SandpackPreview style={{ height: '100%', width: '100%' }} showNavigator showRefreshButton />
+                      </div>
+                    )}
+                  </SandpackLayout>
+                </SandpackProvider>
+              </div>
             </div>
           )}
 
@@ -837,10 +1058,22 @@ export default api;
             </div>
           )}
 
+          {/* STATE 1B: Interactive Demo Blueprint Approval View */}
+          {!files && demoPreview && (
+            <DemoPreview
+              demoSpec={demoPreview.demo_spec}
+              apiSpec={demoPreview.api_spec}
+              loading={loading}
+              onAccept={handleAcceptDemo}
+              onCancel={handleCancelDemo}
+            />
+          )}
+
         </div>
       </div>
 
       {/* Right Sidebar: AI Developer Chat & Prompts */}
+      {showChat && (
       <div className="w-96 flex flex-col border-l border-gray-800/80 bg-[#141624] shadow-2xl shrink-0 z-20">
         
         {/* Sidebar Header */}
@@ -905,11 +1138,48 @@ export default api;
 
         {/* Prompt Input Box */}
         <div className="p-4 border-t border-gray-800 bg-[#161826] space-y-3">
+          {files && (
+            <div className="flex items-center justify-between text-[11px] text-gray-400">
+              <label className="flex items-center space-x-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={refineMode}
+                  onChange={(e) => setRefineMode(e.target.checked)}
+                  className="rounded border-gray-700 bg-[#0e1017] text-blue-500 focus:ring-0"
+                />
+                <span>Refine current app on follow-up</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setFiles(null);
+                  setRawFiles(null);
+                  setDemoPreview(null);
+                  setApiSpec([]);
+                  setPlan("");
+                }}
+                className="text-gray-400 hover:text-white underline"
+              >
+                New App
+              </button>
+            </div>
+          )}
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), handleGenerate())}
-            placeholder="e.g. Build an employee directory with departments, search, and editing..."
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (!loading) handleGenerate();
+              }
+            }}
+            placeholder={
+              files && refineMode
+                ? "e.g. Add a revenue analytics chart tab and export CSV button..."
+                : demoPreview
+                ? "Type changes to revise this demo (e.g. add a billing view), or click Accept above..."
+                : "e.g. Build a Hospital Management Portal with patients, doctors, appointments, and analytics..."
+            }
             className="w-full bg-[#0e1017] text-white rounded-xl p-3 outline-none focus:ring-2 focus:ring-blue-500/80 focus:border-transparent resize-none h-28 border border-gray-700/80 placeholder-gray-500 text-xs shadow-inner transition-all"
           />
           <button
@@ -920,17 +1190,26 @@ export default api;
             {loading ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Generating App...</span>
+                <span>{demoPreview ? "Building..." : "Preparing Demo..."}</span>
               </>
             ) : (
               <>
                 <Send className="w-3.5 h-3.5" />
-                <span>{prompt.trim() ? "Generate Full-Stack App" : "Generate Full-Stack App (or select preset above)"}</span>
+                <span>
+                  {files && refineMode
+                    ? "Apply Changes to App"
+                    : demoPreview
+                    ? "Revise Demo Blueprint"
+                    : prompt.trim()
+                    ? "Preview Interactive Demo"
+                    : "Preview Demo (or select preset above)"}
+                </span>
               </>
             )}
           </button>
         </div>
       </div>
+      )}
       
     </div>
   );

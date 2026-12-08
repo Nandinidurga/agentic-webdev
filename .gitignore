@@ -1,39 +1,55 @@
 # Environments
 .env
 .env.*
+*.env
 !.env.example
-.venv
+!**/.env.example
+.venv/
 env/
 venv/
 ENV/
+**/venv/
+**/.venv/
 
 # Python
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
+.pytest_cache/
+.coverage
+htmlcov/
 
-# Node
+# Node & Package Managers
 node_modules/
+**/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Next.js
+# Next.js & Builds
 .next/
+**/.next/
 out/
+build/
+dist/
+*.tsbuildinfo
 
 # Database
 chroma_db/
+**/chroma_db/
 *.sqlite3
 
 # OS
 .DS_Store
 Thumbs.db
+Desktop.ini
 
 # IDEs
 .vscode/
 .idea/
 *.swp
 *.swo
+*.sublime-*
