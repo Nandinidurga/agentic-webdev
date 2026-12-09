@@ -25,6 +25,7 @@ from agents.coder import re_request_single_file
 from agents.reviewer import reviewer_node
 from file_parser import parse_delimited_files
 from validators import (
+    normalize_route_path,
     validate_import_allowlist,
     validate_package_json,
     validate_route_contract,
@@ -212,7 +213,24 @@ def test_regression_unclosed_block_comment_detected():
     assert len(errors) >= 1
     assert any(e["rule"] == "syntax" for e in errors)
 
+def test_normalize_optional_route_parameter():
+    assert normalize_route_path("/api/users/:userId?") == "/api/users/:id?"
 
+
+def test_normalize_required_route_parameter():
+    assert normalize_route_path("/api/users/:userId") == "/api/users/:id"
+
+
+def test_normalize_query_string_with_value():
+    assert normalize_route_path("/api/items?limit=10") == "/api/items"
+
+
+def test_normalize_query_string_without_value():
+    assert normalize_route_path("/api/items?search") == "/api/items"
+
+
+def test_normalize_trailing_slash():
+    assert normalize_route_path("/api/items/") == "/api/items"
 # ==============================================================================
 # 3. ROUTE CONTRACT CHECK TESTS
 # ==============================================================================
