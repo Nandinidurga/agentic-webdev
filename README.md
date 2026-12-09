@@ -329,3 +329,6 @@ python test_fullstack.py
   > *"Sneaker Marketplace catalog with category filters, price range slider, cart drawer, and checkout simulation"*
 * **Developer Console:**
   > *"API Key & Webhook Management Console with token generation, usage quotas, toggle permissions, and request activity logs"*
+## Contributors
+
+- Ganesh Nalabothu
