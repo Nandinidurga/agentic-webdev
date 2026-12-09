@@ -84,29 +84,47 @@ def get_installed_lucide_exports() -> set[str] | None:
     return None
 
 
+
 def normalize_route_path(path: str) -> str:
     """
-    Normalizes REST route paths by:
-    - Stripping query strings: /api/items?limit=10 -> /api/items
-    - Replacing parameterized segments (:id, :itemId, :userId) with a canonical ':id'
-    - Stripping trailing slashes
+    Normalize REST route paths by:
+    - Removing query strings from the route path.
+    - Replacing parameter names with canonical ':id'.
+    - Preserving optional Express 4 parameter markers (?).
+    - Removing duplicate and trailing slashes.
     """
     if not path:
         return "/"
-    
-    # Strip query parameters
-    path = path.split("?")[0].strip()
-    
-    # Replace URL parameter tokens like :itemId, :id, :todoId, :userId with :id
-    normalized = re.sub(r':[a-zA-Z0-9_]+', ':id', path)
-    
-    # Normalize multiple slashes and strip trailing slashes
-    normalized = re.sub(r'/+', '/', normalized)
-    if len(normalized) > 1 and normalized.endswith('/'):
-        normalized = normalized[:-1]
-        
-    return normalized if normalized.startswith('/') else f"/{normalized}"
 
+    path = path.strip()
+
+    # Preserve optional route parameter markers.
+    # Remove query strings while preserving optional route parameter markers.
+    for index, character in enumerate(path):
+        if character == "?":
+            is_optional_marker = (
+                re.search(r":[a-zA-Z0-9_]+$", path[:index]) is not None
+                and (index + 1 == len(path) or path[index + 1] == "/")
+            )
+
+            if not is_optional_marker:
+                path = path[:index]
+                break
+
+    # Normalize parameter names while preserving optional markers.
+    normalized = re.sub(
+        r":([a-zA-Z0-9_]+)(\?)?",
+        lambda match: ":id" + (match.group(2) or ""),
+        path,
+    )
+
+    # Normalize duplicate slashes and trailing slashes.
+    normalized = re.sub(r"/+", "/", normalized)
+
+    if len(normalized) > 1 and normalized.endswith("/"):
+        normalized = normalized[:-1]
+
+    return normalized if normalized.startswith("/") else f"/{normalized}"
 
 def extract_server_routes(server_code: str) -> tuple[set[tuple[str, str]], set[str]]:
     """
