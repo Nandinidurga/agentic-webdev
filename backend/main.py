@@ -49,10 +49,12 @@ def preview_app(request: PromptRequest):
 
         return {
             "status": "preview",
-            "message": "Interactive demo blueprint ready for approval",
+            "message": "Demo picture ready for review — click Start Build to generate code",
             "plan": result.get("plan"),
             "api_spec": result.get("api_spec", []),
             "demo_spec": result.get("demo_spec", {}),
+            "demo_image": result.get("demo_image", ""),
+            "demo_images": result.get("demo_images", {}),
         }
     except Exception as e:
         import traceback

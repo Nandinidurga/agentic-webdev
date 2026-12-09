@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { 
   SandpackProvider, 
   SandpackLayout, 
@@ -118,7 +118,10 @@ export default function Home() {
     plan: string;
     api_spec: ApiEndpoint[];
     demo_spec: DemoSpec;
+    demo_image: string;
+    demo_images: Record<string, string>;
   } | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [refineMode, setRefineMode] = useState<boolean>(true);
   const [previewLayout, setPreviewLayout] = useState<"preview" | "split" | "code">("preview");
   const [showChat, setShowChat] = useState<boolean>(true);
@@ -455,13 +458,13 @@ export default api;
       return;
     }
 
-    // Step 1: Generate fast interactive Demo Blueprint first for user approval
+    // Step 1: Generate Demo Picture & Blueprint first (NO code files generated yet)
     const effectivePrompt = demoPreview && !customPrompt
       ? `Original request: ${demoPreview.prompt}\n\nRequested demo changes: ${promptToUse}`
       : promptToUse;
 
     setLoading(true);
-    setStatusStep("Designing interactive demo blueprint & API contract...");
+    setStatusStep("Generating demo UI picture & API blueprint...");
     try {
       const previewData = await callBackendEndpoints("/preview", {
         prompt: effectivePrompt,
@@ -479,6 +482,8 @@ export default api;
           views: [],
           sampleRows: [],
         },
+        demo_image: previewData.demo_image || "",
+        demo_images: previewData.demo_images || {},
       });
       setPlan(previewData.plan || "");
       setApiSpec(previewData.api_spec || []);
@@ -487,7 +492,7 @@ export default api;
       const epCount = previewData.api_spec?.length || 0;
       setMessages(prev => [...prev, {
         role: 'agent',
-        text: `Interactive Demo ready for "${previewData.demo_spec?.appName || 'your app'}" (${viewCount} UI views, ${epCount} REST APIs).\nReview the prototype on the left and click "Accept & Generate Full-Stack App", or type changes here to revise it first.`,
+        text: `Demo picture ready for "${previewData.demo_spec?.appName || 'your app'}" (${viewCount} UI views, ${epCount} REST APIs).\nNo files have been generated yet. Review the demo picture and click "Start Build" if you like it, or type changes here to regenerate the demo.`,
       }]);
     } catch (error: any) {
       console.error(error);
@@ -506,7 +511,7 @@ export default api;
     if (!demoPreview || loading) return;
     setMessages(prev => [...prev, {
       role: 'user',
-      text: `Accepted demo for "${demoPreview.demo_spec.appName}". Build the full-stack application.`,
+      text: `Start Build approved for "${demoPreview.demo_spec.appName}".`,
     }]);
     await runFullGeneration({
       prompt: demoPreview.prompt,
@@ -769,14 +774,21 @@ export default api;
             </div>
           )}
 
-          {/* STATE 1B: Interactive Demo Blueprint Approval View */}
+          {/* STATE 1B: Demo Picture Approval View */}
           {!files && demoPreview && (
             <DemoPreview
               demoSpec={demoPreview.demo_spec}
+              demoImage={demoPreview.demo_image}
+              demoImages={demoPreview.demo_images}
               apiSpec={demoPreview.api_spec}
               loading={loading}
               onAccept={handleAcceptDemo}
               onCancel={handleCancelDemo}
+              onRequestViewModification={(viewTitle) => {
+                setShowChat(true);
+                setPrompt(`Update the "${viewTitle}" UI screen: `);
+                setTimeout(() => promptInputRef.current?.focus(), 50);
+              }}
             />
           )}
 
@@ -1058,17 +1070,6 @@ export default api;
             </div>
           )}
 
-          {/* STATE 1B: Interactive Demo Blueprint Approval View */}
-          {!files && demoPreview && (
-            <DemoPreview
-              demoSpec={demoPreview.demo_spec}
-              apiSpec={demoPreview.api_spec}
-              loading={loading}
-              onAccept={handleAcceptDemo}
-              onCancel={handleCancelDemo}
-            />
-          )}
-
         </div>
       </div>
 
@@ -1165,6 +1166,7 @@ export default api;
             </div>
           )}
           <textarea
+            ref={promptInputRef}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
@@ -1177,7 +1179,7 @@ export default api;
               files && refineMode
                 ? "e.g. Add a revenue analytics chart tab and export CSV button..."
                 : demoPreview
-                ? "Type changes to revise this demo (e.g. add a billing view), or click Accept above..."
+                ? "Type changes to update the demo picture (e.g. emerald theme, add billing view), or click Start Build..."
                 : "e.g. Build a Hospital Management Portal with patients, doctors, appointments, and analytics..."
             }
             className="w-full bg-[#0e1017] text-white rounded-xl p-3 outline-none focus:ring-2 focus:ring-blue-500/80 focus:border-transparent resize-none h-28 border border-gray-700/80 placeholder-gray-500 text-xs shadow-inner transition-all"
@@ -1190,7 +1192,7 @@ export default api;
             {loading ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>{demoPreview ? "Building..." : "Preparing Demo..."}</span>
+                <span>{demoPreview ? "Building Application..." : "Generating Demo Picture..."}</span>
               </>
             ) : (
               <>
@@ -1199,10 +1201,10 @@ export default api;
                   {files && refineMode
                     ? "Apply Changes to App"
                     : demoPreview
-                    ? "Revise Demo Blueprint"
+                    ? "Update Demo Picture"
                     : prompt.trim()
-                    ? "Preview Interactive Demo"
-                    : "Preview Demo (or select preset above)"}
+                    ? "Show Demo Picture"
+                    : "Show Demo Picture (or select preset)"}
                 </span>
               </>
             )}

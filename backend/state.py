@@ -7,6 +7,8 @@ class AgentState(TypedDict, total=False):
     plan: str
     api_spec: List[Dict[str, Any]]
     demo_spec: Dict[str, Any]
+    demo_image: str
+    demo_images: Dict[str, str]
     context: str
     code: str
     backend_files: Dict[str, str]

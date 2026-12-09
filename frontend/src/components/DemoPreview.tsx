@@ -2,17 +2,17 @@
 
 import { useState } from "react";
 import {
-  CheckCircle2,
-  LayoutDashboard,
-  Layers,
-  BarChart3,
+  Play,
   Server,
-  Search,
-  Plus,
   X,
   Sparkles,
-  ArrowRight,
+  Image as ImageIcon,
+  Download,
+  RefreshCw,
+  Pencil,
+  LayoutDashboard,
   Table2,
+  BarChart3,
 } from "lucide-react";
 
 export interface DemoView {
@@ -45,65 +45,96 @@ export interface ApiEndpointSummary {
 
 interface DemoPreviewProps {
   demoSpec: DemoSpec;
+  demoImage: string;
+  demoImages?: Record<string, string>;
   apiSpec: ApiEndpointSummary[];
   loading: boolean;
   onAccept: () => void;
   onCancel: () => void;
+  onRequestViewModification?: (viewTitle: string) => void;
 }
 
 export default function DemoPreview({
   demoSpec,
+  demoImage,
+  demoImages = {},
   apiSpec,
   loading,
   onAccept,
   onCancel,
+  onRequestViewModification,
 }: DemoPreviewProps) {
-  const views = demoSpec.views && demoSpec.views.length > 0
-    ? demoSpec.views
-    : [{ id: "overview", title: "Overview", description: "Main workspace", layout: "dashboard" }];
-  const [activeViewId, setActiveViewId] = useState<string>(views[0].id);
+  const views =
+    demoSpec.views && demoSpec.views.length > 0
+      ? demoSpec.views
+      : [{ id: "overview", title: "Overview Dashboard", description: "Main dashboard", layout: "dashboard" }];
+
+  const [activeViewIdx, setActiveViewIdx] = useState<number>(0);
   const [showEndpoints, setShowEndpoints] = useState<boolean>(false);
 
-  const activeView = views.find((v) => v.id === activeViewId) || views[0];
-  const sampleRows = Array.isArray(demoSpec.sampleRows) ? demoSpec.sampleRows : [];
-  const columns = sampleRows.length > 0 ? Object.keys(sampleRows[0]).slice(0, 5) : ["id", "name", "status"];
+  const safeIdx = activeViewIdx < views.length ? activeViewIdx : 0;
+  const activeView = views[safeIdx];
+  const currentPicture = demoImages[activeView.id] || demoImage;
+
+  const handleDownloadPicture = () => {
+    if (!currentPicture) return;
+    const a = document.createElement("a");
+    a.href = currentPicture;
+    a.download = `${(demoSpec.appName || "demo").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${activeView.id}.svg`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
 
   const getViewIcon = (layout?: string, idx?: number) => {
-    if (layout === "dashboard" || idx === 0) return <LayoutDashboard className="w-4 h-4" />;
-    if (layout === "analytics") return <BarChart3 className="w-4 h-4" />;
-    return <Table2 className="w-4 h-4" />;
+    if (layout === "dashboard" || idx === 0) return <LayoutDashboard className="w-3.5 h-3.5" />;
+    if (layout === "analytics") return <BarChart3 className="w-3.5 h-3.5" />;
+    return <Table2 className="w-3.5 h-3.5" />;
   };
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#0c0e17] overflow-hidden">
       {/* Top Approval Action Banner */}
-      <div className="border-b border-blue-500/20 bg-gradient-to-r from-[#13182b] via-[#151a2e] to-[#131b2c] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="border-b border-blue-500/20 bg-gradient-to-r from-[#13182b] via-[#151a2e] to-[#131b2c] px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center space-x-2">
             <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              <Sparkles className="w-3 h-3" />
-              <span>Interactive Demo Blueprint</span>
+              <ImageIcon className="w-3 h-3" />
+              <span>Interactive Demo Pictures</span>
             </span>
             <span className="text-[11px] text-gray-400">
-              {views.length} UI Views • {apiSpec.length} Planned API Routes
+              {views.length} Clickable UIs • {apiSpec.length} Planned APIs • No files generated yet
             </span>
           </div>
           <h2 className="text-sm font-bold text-white truncate">
-            {demoSpec.appName || "Application Prototype"}
+            {demoSpec.appName || "Application Demo Picture"}
           </h2>
           <p className="text-[11px] text-gray-400 truncate max-w-2xl">
-            Click through the mockup views below, type edits in the chat to revise, or accept to build the full-stack app.
+            Click different UI screens below (or in the sidebar of the picture). Request changes in chat, or click{" "}
+            <strong className="text-emerald-300">Start Build</strong>{" "}when ready.
           </p>
         </div>
 
-        <div className="flex items-center space-x-2.5 shrink-0">
+        <div className="flex items-center space-x-2 shrink-0">
+          {currentPicture && (
+            <button
+              type="button"
+              onClick={handleDownloadPicture}
+              className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-gray-800/80 hover:bg-gray-700 text-xs font-medium text-gray-200 border border-gray-700 transition"
+              title="Download current UI screen picture"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Save Picture</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowEndpoints((prev) => !prev)}
             className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-gray-800/80 hover:bg-gray-700 text-xs font-medium text-gray-200 border border-gray-700 transition"
           >
             <Server className="w-3.5 h-3.5 text-indigo-400" />
-            <span>{showEndpoints ? "Show UI Demo" : `API Routes (${apiSpec.length})`}</span>
+            <span>{showEndpoints ? "Show Demo Pictures" : `API Routes (${apiSpec.length})`}</span>
           </button>
 
           <button
@@ -120,24 +151,72 @@ export default function DemoPreview({
             type="button"
             onClick={onAccept}
             disabled={loading}
-            className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition active:scale-[0.98] disabled:opacity-50"
+            className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/25 transition active:scale-[0.98] disabled:opacity-50"
           >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{loading ? "Building Full App..." : "Accept & Generate Full-Stack App"}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            {loading ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Building Application...</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Start Build</span>
+              </>
+            )}
           </button>
         </div>
       </div>
 
-      {/* Main Demo Canvas */}
-      <div className="flex-1 p-5 overflow-hidden flex flex-col">
+      {/* Clickable UI Screen Switcher Bar */}
+      {!showEndpoints && (
+        <div className="bg-[#101422] border-b border-gray-800/80 px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center space-x-1.5 overflow-x-auto">
+            <span className="text-[10px] uppercase tracking-wider font-semibold text-gray-500 mr-1">
+              UI Screens:
+            </span>
+            {views.slice(0, 6).map((v, idx) => {
+              const active = idx === safeIdx;
+              return (
+                <button
+                  key={v.id || idx}
+                  type="button"
+                  onClick={() => setActiveViewIdx(idx)}
+                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition shrink-0 ${
+                    active
+                      ? "bg-blue-600 text-white shadow-sm"
+                      : "bg-gray-800/60 text-gray-300 hover:text-white hover:bg-gray-800 border border-gray-800"
+                  }`}
+                >
+                  {getViewIcon(v.layout, idx)}
+                  <span>{v.title}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {onRequestViewModification && (
+            <button
+              type="button"
+              onClick={() => onRequestViewModification(activeView.title)}
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] font-semibold transition shrink-0"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Modify &ldquo;{activeView.title}&rdquo;</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main Demo Picture Canvas (justify-start prevents top clipping) */}
+      <div className="flex-1 p-4 overflow-y-auto flex flex-col items-center justify-start bg-[#090b12]">
         {showEndpoints ? (
-          <div className="flex-1 rounded-2xl border border-gray-800 bg-[#121523] overflow-y-auto p-5 space-y-3">
+          <div className="w-full max-w-5xl rounded-2xl border border-gray-800 bg-[#121523] p-5 space-y-3">
             <div className="flex items-center justify-between border-b border-gray-800 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-white">Planned Express.js REST API Contract</h3>
                 <p className="text-xs text-gray-400">
-                  These endpoints will be generated in /server.js and wired to /services/api.js
+                  These endpoints will be generated in /server.js only after you click Start Build
                 </p>
               </div>
               <span className="text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-1 rounded-lg">
@@ -162,146 +241,73 @@ export default function DemoPreview({
             </div>
           </div>
         ) : (
-          /* Interactive Clickable App Shell Mockup */
-          <div className="flex-1 rounded-2xl border border-gray-800 bg-[#0b0e18] shadow-2xl overflow-hidden flex">
-            {/* Mockup Left Sidebar */}
-            <aside className="w-56 bg-[#111626] border-r border-slate-800/80 p-4 flex flex-col justify-between shrink-0">
-              <div className="space-y-5">
-                <div className="flex items-center space-x-2.5 px-2">
-                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow">
-                    <Layers className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">{demoSpec.appName}</div>
-                    <div className="text-[10px] text-slate-400">Preview Prototype</div>
-                  </div>
-                </div>
-
-                <nav className="space-y-1">
-                  {views.map((view, idx) => {
-                    const active = view.id === activeView.id;
+          <div className="w-full max-w-5xl flex flex-col items-center space-y-3">
+            {/* Rendered Demo Picture with Clickable Sidebar Hotspots */}
+            <div className="relative w-full rounded-2xl border border-gray-800 bg-[#0d111c] p-2 shadow-2xl shadow-blue-950/30 overflow-hidden">
+              {currentPicture ? (
+                <div className="relative w-full">
+                  <img
+                    src={currentPicture}
+                    alt={`${demoSpec.appName || "App"} - ${activeView.title} Demo Picture`}
+                    className="w-full h-auto rounded-xl block select-none"
+                  />
+                  {/* Transparent clickable hotspots aligned to SVG sidebar nav items (1280x760) */}
+                  {views.slice(0, 6).map((v, idx) => {
+                    const topPct = ((165 + idx * 44) / 760) * 100;
+                    const heightPct = (36 / 760) * 100;
                     return (
                       <button
-                        key={view.id}
+                        key={v.id || idx}
                         type="button"
-                        onClick={() => setActiveViewId(view.id)}
-                        className={`w-full flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition text-left ${
-                          active
-                            ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
-                            : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-                        }`}
-                      >
-                        {getViewIcon(view.layout, idx)}
-                        <span className="truncate">{view.title}</span>
-                      </button>
+                        onClick={() => setActiveViewIdx(idx)}
+                        title={`Switch to ${v.title} UI`}
+                        aria-label={`Switch to ${v.title}`}
+                        style={{
+                          left: "1.875%",
+                          width: "15%",
+                          top: `${topPct}%`,
+                          height: `${heightPct}%`,
+                        }}
+                        className="absolute rounded-lg cursor-pointer hover:ring-2 hover:ring-blue-400/70 transition bg-transparent"
+                      />
                     );
                   })}
-                </nav>
+                </div>
+              ) : (
+                <div className="h-96 flex items-center justify-center text-xs text-gray-400">
+                  Demo picture preview unavailable.
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Confirmation Strip */}
+            <div className="w-full flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#121625] border border-gray-800/90">
+              <div className="flex items-center space-x-2 text-xs text-gray-300">
+                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  Viewing <strong>{activeView.title}</strong>: {activeView.description}
+                </span>
               </div>
-
-              <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-[10px] text-slate-400 space-y-1">
-                <div className="flex items-center space-x-1.5 text-emerald-400 font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  <span>Interactive Wireframe</span>
-                </div>
-                <p>Full business logic & Express server generate on Accept.</p>
-              </div>
-            </aside>
-
-            {/* Mockup Main Area */}
-            <div className="flex-1 flex flex-col min-w-0 bg-[#0d111d]">
-              {/* Mockup Header */}
-              <div className="h-14 border-b border-slate-800/80 px-6 flex items-center justify-between shrink-0 bg-[#101422]">
-                <div>
-                  <h3 className="text-sm font-bold text-white">{activeView.title}</h3>
-                  <p className="text-[11px] text-slate-400 truncate max-w-md">{activeView.description}</p>
-                </div>
-                <div className="flex items-center space-x-2.5">
-                  <div className="hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
-                    <Search className="w-3.5 h-3.5" />
-                    <span>Search records...</span>
-                  </div>
-                  <div className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-blue-600/90 text-white text-[11px] font-semibold">
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Entry</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Mockup Body */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-6">
-                {/* KPI Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {(demoSpec.kpis || []).slice(0, 4).map((kpi, idx) => (
-                    <div
-                      key={idx}
-                      className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800/90 space-y-1.5"
-                    >
-                      <div className="text-[11px] text-slate-400 font-medium">{kpi.label}</div>
-                      <div className="text-xl font-bold text-white">{kpi.value}</div>
-                      {kpi.trend && (
-                        <div className="text-[10px] font-medium text-emerald-400">{kpi.trend}</div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Simulated Chart Strip on Overview / Analytics */}
-                {(activeView.layout === "dashboard" || activeView.layout === "analytics" || activeView.id === "overview") && (
-                  <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800/90 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-white">Live Distribution Preview ({activeView.title})</span>
-                      <span className="text-[10px] text-slate-400 font-mono">Sample Visualization</span>
-                    </div>
-                    <div className="flex items-end space-x-3 h-24 pt-2">
-                      {[48, 72, 58, 90, 64, 82, 95].map((pct, i) => (
-                        <div key={i} className="flex-1 flex flex-col items-center space-y-1 h-full justify-end">
-                          <div
-                            className="w-full rounded-t-lg bg-gradient-to-t from-blue-600/80 to-indigo-400/90 transition-all"
-                            style={{ height: `${pct}%` }}
-                          />
-                          <span className="text-[9px] text-slate-500 font-mono">D{i + 1}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+              <div className="flex items-center space-x-2">
+                {onRequestViewModification && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestViewModification(activeView.title)}
+                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium border border-gray-700 transition"
+                  >
+                    <Pencil className="w-3 h-3 text-amber-400" />
+                    <span>Edit This UI</span>
+                  </button>
                 )}
-
-                {/* Sample Entity Data Table */}
-                <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-white">
-                      {activeView.title} — Sample Data Preview
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      Populated with live CRUD & Express sync after Accept
-                    </span>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-950/60 text-[10px] uppercase tracking-wider text-slate-400">
-                        <tr>
-                          {columns.map((col) => (
-                            <th key={col} className="px-4 py-2.5 font-semibold">
-                              {col}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/70">
-                        {sampleRows.map((row, rIdx) => (
-                          <tr key={rIdx} className="hover:bg-slate-800/30">
-                            {columns.map((col) => (
-                              <td key={col} className="px-4 py-2.5 text-slate-300 font-mono text-[11px] truncate max-w-[180px]">
-                                {String(row[col] ?? "—")}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={onAccept}
+                  disabled={loading}
+                  className="flex items-center space-x-2 px-4 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md transition disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>{loading ? "Building..." : "Start Build"}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -310,4 +316,3 @@ export default function DemoPreview({
     </div>
   );
 }
-
