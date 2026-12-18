@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Agentic IDE - Full-Stack AI Web Engineering Studio",
+  title: "Agentic IDE | Full-Stack AI Web App Studio",
   description: "Autonomous full-stack web application development studio powered by multi-agent LangGraph, Sandpack live preview, and Node.js Express REST APIs.",
   icons: {
     icon: "/favicon.ico",

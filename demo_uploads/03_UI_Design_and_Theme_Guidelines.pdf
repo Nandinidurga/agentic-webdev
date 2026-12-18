@@ -1,0 +1,56 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 6 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 1071 >>
+stream
+BT
+/F2 15 Tf
+50 755 Td
+(3. UI/UX Layout & Dual-Theme Design Guidelines) Tj
+0 -28 Td /F1 10 Tf
+(Brand Identity & Layout Rules:) Tj 0 -15 Td
+(- Persistent left navigation sidebar with active pill highlight & badge counts.) Tj 0 -15 Td
+(- Sticky top header with live search bar, notification/status pill, and) Tj 0 -15 Td
+(  '+ New Record' primary CTA button.) Tj 0 -15 Td
+(- Responsive 4-column KPI summary grid \(rounded-2xl cards, crisp borders\).) Tj 0 -15 Td
+(- Semantic status badges:) Tj 0 -15 Td
+(  * Emerald: Completed / Paid / On Duty / Stable) Tj 0 -15 Td
+(  * Amber: Pending / Checked-In / Observation) Tj 0 -15 Td
+(  * Rose: Critical / Overdue / Cancelled) Tj 0 -15 Td
+(- Theme Compatibility:) Tj 0 -15 Td
+(  * Support Light Mode \(slate-50 background, white cards, slate-900 text\)) Tj 0 -15 Td
+(  * Support Dark Mode \(slate-950 background, slate-900 cards, slate-100 text\)) Tj 0 -15 Td
+(- Seed 5 realistic medical records per entity so every table renders) Tj 0 -15 Td
+(  immediately on first load without needing a live database connection.) Tj 0 -15 Td
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000123 00000 n 
+0000000193 00000 n 
+0000000268 00000 n 
+0000001391 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1527
+%%EOF

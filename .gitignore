@@ -1,15 +1,21 @@
 # Environments
 .env
 .env.*
+*.env
 !.env.example
+!**/.env.example
 !.env.*.example
+.venv/
 .venv
 env/
 venv/
 ENV/
+**/venv/
+**/.venv/
 
 # Python
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
@@ -17,21 +23,25 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node
+# Node & Package Managers
 node_modules/
+**/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Next.js
+# Next.js & Builds
 .next/
+**/.next/
 out/
 build/
 dist/
+*.tsbuildinfo
 
 # Database & Vectors
 chroma_db/
+**/chroma_db/
 backend/chroma_db/
 *.sqlite3
 
@@ -45,9 +55,11 @@ knowledge_base/react.dev/
 # OS
 .DS_Store
 Thumbs.db
+Desktop.ini
 
 # IDEs
 .vscode/
 .idea/
 *.swp
 *.swo
+*.sublime-*
