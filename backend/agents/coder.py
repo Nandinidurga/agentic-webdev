@@ -1,154 +1,154 @@
+"""
+coder.py - Parallel full-stack code generator with delimited block parsing.
+
+Architecture:
+- Delimited block emission (=== FILE: /path === ... === END FILE ===).
+- Concurrent parallel LLM execution for Backend and Frontend pipelines.
+- Passes previous files into coder on retry and requests ONLY files named in errors.
+- Supports Light/Dark UI themes, uploaded reference files, and iterative existing_files upgrades.
+- Token-budgeted context packing prioritizing highest-scoring RAG chunks.
+"""
+
+import concurrent.futures
 import json
-import re
-from langchain_core.messages import SystemMessage, HumanMessage
+import os
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from file_parser import parse_delimited_files
+from langchain_core.messages import HumanMessage, SystemMessage
 from llm_factory import get_llm
 
+REQUIRED_BACKEND_FILES = ["/server.js", "/server/package.json"]
+REQUIRED_FRONTEND_FILES = ["/App.js", "/services/api.js", "/package.json", "/styles.css"]
 
-def _extract_text(response) -> str:
-    raw_content = getattr(response, "content", "")
-    if isinstance(raw_content, list):
-        raw_content = "\n".join(
-            [c if isinstance(c, str) else c.get("text", str(c)) for c in raw_content]
-        )
-    content = str(raw_content or "").strip()
 
-    if (not content or ("<<<FILE:" not in content and "{" not in content)) and hasattr(
-        response, "additional_kwargs"
-    ):
+def estimate_tokens(text: str) -> int:
+    """Fast conservative heuristic: ~4 characters per token."""
+    return max(1, len(text) // 4)
+
+
+def build_budgeted_context(state: dict, max_tokens: int) -> str:
+    """
+    Budgets technical context by tokens and prioritizes the highest-scoring chunks.
+    Replaces blind character truncation with score-ranked packing.
+    """
+    rag_chunks = state.get("rag_chunks", [])
+    if rag_chunks and isinstance(rag_chunks, list):
+        sorted_chunks = sorted(rag_chunks, key=lambda c: c.get("score", 0.0), reverse=True)
+        packed_snippets = []
+        allocated_tokens = 0
+
+        for chunk in sorted_chunks:
+            domain = str(chunk.get("domain", "doc")).upper()
+            source = str(chunk.get("source", "reference"))
+            score = chunk.get("score", 0.0)
+            content = str(chunk.get("content", "")).strip()
+
+            snippet = f"[{domain} - {source} (relevance: {score})]:\n{content}"
+            chunk_tokens = estimate_tokens(snippet)
+
+            if allocated_tokens + chunk_tokens <= max_tokens:
+                packed_snippets.append(snippet)
+                allocated_tokens += chunk_tokens
+            else:
+                remaining_tokens = max_tokens - allocated_tokens
+                if remaining_tokens > 40:
+                    truncated_content = content[: remaining_tokens * 4]
+                    packed_snippets.append(
+                        f"[{domain} - {source} (relevance: {score})]:\n{truncated_content}..."
+                    )
+                    allocated_tokens += remaining_tokens
+                break
+
+        if packed_snippets:
+            return "\n\n---\n\n".join(packed_snippets)
+
+    raw_context = state.get("context", "")
+    if not raw_context:
+        return "Rely on standard Node.js/Express and React production patterns."
+
+    max_chars = max_tokens * 4
+    if len(raw_context) <= max_chars:
+        return raw_context
+    return raw_context[:max_chars] + "\n...[Context budgeted to token ceiling]"
+
+
+def extract_content(response) -> str:
+    """Extracts raw text from LangChain message or reasoning channel."""
+    raw = response.content
+    if isinstance(raw, list):
+        raw = "\n".join([c if isinstance(c, str) else c.get("text", str(c)) for c in raw])
+    text = str(raw).strip()
+    if (not text or "=== FILE:" not in text) and hasattr(response, "additional_kwargs"):
         reasoning = response.additional_kwargs.get("reasoning_content", "")
-        if "<<<FILE:" in reasoning or "{" in reasoning:
-            print("Coder Agent: Extracted file structure from reasoning channel.", flush=True)
-            content = reasoning
-    return content
+        if "=== FILE:" in reasoning:
+            return reasoning.strip()
+    return text
 
 
-def _extract_files(content: str) -> dict:
+def is_backend_error(err: Any) -> bool:
     """
-    Parses generated files using delimited <<<FILE:/path>>> blocks first (immune to JSON
-    escaping errors and truncation), with JSON object extraction as fallback.
+    Categorizes errors:
+    Route contract and server errors -> backend.
+    All remaining errors -> frontend.
     """
-    files = {}
+    if isinstance(err, dict):
+        file = str(err.get("file", "")).lower()
+        rule = str(err.get("rule", "")).lower()
+        msg = str(err.get("message", "")).lower()
 
-    # 1. Primary: Delimited <<<FILE:/path>>> ... <<<END_FILE>>> blocks
-    block_pattern = re.compile(
-        r"<<<FILE:\s*([^\n>]+?)\s*>>>\s*\n([\s\S]*?)(?=<<<END_FILE>>>|<<<FILE:|$)"
-    )
-    matches = block_pattern.findall(content)
-    for raw_path, raw_body in matches:
-        norm_path = raw_path.strip()
-        if not norm_path.startswith("/"):
-            norm_path = f"/{norm_path}"
-        body = raw_body.strip()
-        # Strip accidental inner markdown fences if the LLM wrapped code in ```js ... ```
-        body = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n", "", body)
-        body = re.sub(r"\n```\s*$", "", body)
-        if body:
-            files[norm_path] = body
+        if not file.startswith("/server") and any(
+            file == fe.lower() or (file.endswith(fe.lower()) and not file.startswith("/server"))
+            for fe in REQUIRED_FRONTEND_FILES
+            if fe != "/package.json" or file in ["/package.json", "package.json"]
+        ):
+            return False
+        if rule == "route-contract":
+            return True
+        if "/server" in file or file.endswith("server.js") or "server" in file:
+            return True
+        if "server" in msg or "route" in msg or "endpoint" in msg:
+            return True
+        return False
 
-    if files:
-        return files
+    err_str = str(err).lower()
+    return "route" in err_str or "server" in err_str or "backend" in err_str
 
-    # 2. Fallback: JSON object extraction
-    cleaned = re.sub(r"^```(?:json)?\s*", "", content.strip())
-    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
 
-    start_idx = cleaned.find("{")
-    end_idx = cleaned.rfind("}")
-    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-        cleaned = cleaned[start_idx : end_idx + 1]
+def extract_files_from_errors(errors: list[Any], default_files: list[str]) -> list[str]:
+    """Extracts specific file paths explicitly named in structured errors."""
+    named_files: set[str] = set()
+    for err in errors:
+        if isinstance(err, dict):
+            f = str(err.get("file", "")).strip()
+            if f and f != "general":
+                norm = f if f.startswith("/") else f"/{f}"
+                if norm in default_files:
+                    named_files.add(norm)
+            elif err.get("rule") == "route-contract" and "/server.js" in default_files:
+                named_files.add("/server.js")
+    if not named_files:
+        return list(default_files)
+    return sorted(list(named_files))
 
-    try:
-        parsed = json.loads(cleaned, strict=False)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError as e:
-        print(f"JSON decode failed on fallback attempt: {e}", flush=True)
 
-    sanitized = re.sub(r",\s*([\]}])", r"\1", cleaned)
-    try:
-        parsed = json.loads(sanitized, strict=False)
-        if isinstance(parsed, dict):
-            return parsed
-    except Exception:
-        pass
-
-    pattern = r'"(/[^"]+)":\s*"((?:[^"\\]|\\.)*)"'
-    for fpath, fbody in re.findall(pattern, cleaned):
-        try:
-            files[fpath] = json.loads(f'"{fbody}"', strict=False)
-        except Exception:
-            files[fpath] = (
-                fbody.replace('\\"', '"')
-                .replace("\\n", "\n")
-                .replace("\\t", "\t")
-                .replace("\\\\", "\\")
+def format_structured_errors(errors: list[Any]) -> str:
+    """Formats structured error objects for LLM prompt injection."""
+    if not errors:
+        return "None"
+    lines = []
+    for err in errors:
+        if isinstance(err, dict):
+            lines.append(
+                f"- [{err.get('file', 'general')}:{err.get('line', 1)}] ({err.get('rule', 'error')}) {err.get('message', '')}"
             )
-    return files
+        else:
+            lines.append(f"- {err}")
+    return "\n".join(lines)
 
 
-def _split_context(context: str):
-    if "=== FRONTEND REFERENCE DOCUMENTATION (RAG) ===" in context:
-        parts = context.split("=== FRONTEND REFERENCE DOCUMENTATION (RAG) ===")
-        return parts[0][:2000], parts[1][:2000]
-    return context[:1800], context[:1800]
-
-
-def _summarize_api_js(api_js_code: str) -> str:
-    if not api_js_code:
-        return "No /services/api.js generated; define clean async client functions."
-    named_exports = re.findall(
-        r"export\s+(?:async\s+)?function\s+([a-zA-Z0-9_$]+)\s*\(", api_js_code
-    )
-    const_exports = re.findall(
-        r"export\s+(?:const|let)\s+([a-zA-Z0-9_$]+)\s*=", api_js_code
-    )
-    obj_methods = re.findall(
-        r"^\s*([a-zA-Z0-9_$]+)\s*:\s*(?:async\s*)?\([^)]*\)\s*=>",
-        api_js_code,
-        re.MULTILINE,
-    )
-    has_default = "export default" in api_js_code
-    all_named = sorted(set(named_exports + const_exports))
-    all_methods = sorted(set(all_named + obj_methods))
-    snippet = api_js_code[:4200]
-    return (
-        f"Named exports in /services/api.js: {', '.join(all_named) if all_named else 'None'}\n"
-        f"Object methods / helpers: {', '.join(all_methods) if all_methods else 'api object'}\n"
-        f"Has default export: {'YES (`import api from ./services/api.js`)' if has_default else 'NO (use named imports)'}\n"
-        f"Reference `/services/api.js` implementation:\n```javascript\n{snippet}\n```"
-    )
-
-
-def _format_existing_context(existing_files: dict, prefix_filter=None) -> str:
-    if not existing_files:
-        return ""
-    selected = []
-    total_chars = 0
-    for path, content in sorted(existing_files.items()):
-        if prefix_filter and not prefix_filter(path):
-            continue
-        snippet = str(content)[:2500]
-        if total_chars + len(snippet) > 9000:
-            break
-        selected.append(f"--- {path} ---\n{snippet}")
-        total_chars += len(snippet)
-    return "\n\n".join(selected)
-
-
-def _extract_plan_section(plan: str, section_hint: str, limit: int = 6000) -> str:
-    if not plan:
-        return ""
-    match = re.search(
-        rf"(?im)^#+\s*.*{section_hint}.*$",
-        plan,
-    )
-    if match:
-        start = max(0, match.start() - 100)
-        return plan[start : start + limit]
-    return plan[:limit]
-
-
-def _format_attachments_text(attachments: list) -> str:
+def _format_attachments_text(attachments: list[dict[str, Any]]) -> str:
     if not attachments:
         return ""
     blocks = []
@@ -166,189 +166,451 @@ def _format_attachments_text(attachments: list) -> str:
     return "\n\n".join(blocks)
 
 
-def coder_node(state):
-    print("--- CODER AGENT (MODULAR TWO-PASS FULL-STACK) ---", flush=True)
-    user_prompt = state.get("prompt", "")
-    ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
-    attachments_text = _format_attachments_text(state.get("attachments") or [])
-    full_plan = state.get("plan", "")
-    backend_plan = _extract_plan_section(full_plan, r"BACKEND ARCHITECTURE", 6000)
-    frontend_plan = _extract_plan_section(full_plan, r"FRONTEND UI|FRONTEND ARCHITECTURE", 6000)
-    context = state.get("context", "")
-    errors = state.get("errors", "")
-    api_spec = state.get("api_spec", [])
-    existing_files = state.get("existing_files") or {}
-    current_files = state.get("files") or {}
-    iteration = state.get("iteration", 0) + 1
+def generate_backend(
+    plan: str,
+    context: str,
+    api_spec_str: str,
+    formatted_errors: str,
+    llm,
+    requested_files: list[str] | None = None,
+    previous_files: dict[str, str] | None = None,
+    cancel_event: Any | None = None,
+    attachments_text: str = "",
+) -> str:
+    """Generates Node.js/Express backend files in delimited format."""
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError("Backend generation aborted: shared cancel flag active.")
 
-    is_retry = bool(errors and current_files)
-    reference_files = current_files if is_retry else existing_files
-    backend_context, frontend_context = _split_context(context)
-    api_spec_str = json.dumps(api_spec, indent=2) if api_spec else "Implement full REST endpoints from plan."
+    if requested_files and previous_files:
+        files_str = ", ".join(requested_files)
+        prev_blocks = []
+        for f in requested_files:
+            if f in previous_files:
+                prev_blocks.append(
+                    f"=== CURRENT FILE: {f} ===\n{previous_files[f]}\n=== END CURRENT FILE ==="
+                )
+        prev_context = "\n\n".join(prev_blocks) if prev_blocks else "No previous file content available."
 
-    llm = get_llm(temperature=0.2, max_tokens=8192)
+        system_prompt = f"""You are the Lead Backend Engineer Agent.
+Your task is to update specific backend files to resolve reviewer errors while keeping all existing functionality.
 
-    # =========================================================================
-    # PASS 1: BACKEND SERVER + DUAL-MODE CLIENT SERVICE
-    # =========================================================================
-    need_backend_pass = (not is_retry) or ("Backend" in errors) or ("/server" in errors) or ("api.js" in errors)
-    pass1_files = {}
+Key Technical Context:
+{context}
 
-    if not need_backend_pass and current_files:
-        for p, c in current_files.items():
-            if "server" in p.lower() or "api.js" in p.lower() or p.lower() == "/readme.md":
-                pass1_files[p] = c
-        print("Coder Pass 1: Reusing validated Backend & API Client files from previous pass.", flush=True)
+PREVIOUS CODE TO UPDATE:
+{prev_context}
+
+CRITICAL RULES:
+1. Emit ONLY the requested files: {files_str}.
+2. Fix all reported backend errors.
+3. Emit each file inside delimited blocks without markdown commentary:
+=== FILE: /path ===
+<complete fixed code>
+=== END FILE ==="""
+
+        prompt = f"""Target API Specification:\n{api_spec_str}\n\nReviewer Errors to Resolve (Backend Only):\n{formatted_errors}\n\nRequested Files to Update: {files_str}\n\nEmit ONLY the requested files now in delimited blocks:"""
     else:
-        backend_existing = _format_existing_context(
-            reference_files,
-            lambda p: "server" in p.lower() or "api.js" in p.lower(),
-        )
+        system_prompt = f"""You are the Lead Backend Engineer Agent.
+Generate the complete Node.js / Express.js Backend for the web application based on the architectural plan and API specification.
 
-        backend_sys_prompt = f"""You are a Principal Node.js Backend & API Client Engineer.
-Output each file wrapped strictly inside `<<<FILE:/path>>>` and `<<<END_FILE>>>` delimiters (raw unescaped code inside, NO JSON wrapper).
+Key Technical Context:
+{context}
 
-Backend Technical Reference:
-{backend_context}
+REQUIRED BACKEND FILES:
+1. `/server.js`: Complete Node.js / Express.js server.
+   * MUST require 'express' and 'cors', and use `app.use(cors())` and `app.use(express.json())`.
+   * MUST define in-memory storage array/object initialized with 5-8 rich, domain-specific seed items per entity.
+   * MUST implement all REST endpoints from the API specification (GET all, GET by id, POST create, PUT/PATCH update, DELETE, `/api/analytics`).
+   * MUST include `GET /api/health` returning `{{ status: "ok", uptime: process.uptime() }}`.
+   * MUST start the server: `const PORT = process.env.PORT || 5000; app.listen(PORT, () => console.log('Server running on port ' + PORT));`.
+2. `/server/package.json`: Valid JSON package descriptor with "dependencies": {{ "express": "4.19.2", "cors": "2.8.5" }} and "scripts": {{ "start": "node server.js" }}.
+3. `/README.md`: Quickstart instructions on running backend (`cd server && npm install && npm start`).
 
-REQUIRED FILES TO OUTPUT:
-1. `<<<FILE:/server.js>>>`
-   - Express.js server (`express`, `cors`) with `app.use(cors())` and `app.use(express.json())`.
-   - Rich multi-entity in-memory stores with 5-8 realistic domain records per entity (NOT generic "items" or "tasks" unless requested).
-   - Implement ALL endpoints in the API specification (CRUD per entity, filtering, workflow actions, `GET /api/analytics`, and `GET /api/health`).
-   - Clear validation, 400/404/201/200 status codes, and `const PORT = process.env.PORT || 5000; app.listen(PORT, ...)`.
-2. `<<<FILE:/server/package.json>>>`
-   - Valid JSON with `"dependencies": {{ "express": "^4.19.2", "cors": "^2.8.5" }}` and `"scripts": {{ "start": "node server.js" }}`.
-3. `<<<FILE:/services/api.js>>>`
-   - Central ES module API client exported BOTH as named functions AND default/named `api` object (`export const api = {{ ... }}; export default api;`).
-   - Maintain a rich stateful in-memory mock store matching the exact seed records from `/server.js` for ALL entities!
-   - CRITICAL DUAL-MODE LOGIC: Every method tries `fetch('http://localhost:5000' + endpoint, ...)` inside try/catch. If the local Express server is offline (like inside Sandpack), mutate/read the stateful local mock store and return realistic JSON—NEVER return `undefined`!
-   - Compute live analytics dynamically in mock mode for `/api/analytics`.
-4. `<<<FILE:/README.md>>>`
-   - Clear quickstart guide for running `/server` (`npm install && npm start`) and `/client` (`npm install && npm start`).
+CRITICAL FORMAT RULES:
+Emit each file inside delimited blocks without markdown commentary:
+=== FILE: /server.js ===
+<complete unescaped server code>
+=== END FILE ===
 
-FORMAT RULES:
-- Output ONLY `<<<FILE:/path>>> ... <<<END_FILE>>>` blocks. Do NOT wrap in JSON."""
+=== FILE: /server/package.json ===
+<valid package.json with double quotes>
+=== END FILE ===
 
-        backend_user_msg = (
-            f"User Request: {user_prompt}\n\n"
-            f"Architectural Plan (Backend):\n{backend_plan}\n\n"
-            f"API Specification:\n{api_spec_str}\n\n"
+=== FILE: /README.md ===
+<readme documentation>
+=== END FILE ==="""
+
+        prompt = (
+            f"Plan & Requirements:\n{plan}\n\n"
+            f"Target API Specification:\n{api_spec_str}\n\n"
             + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
-            + f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
-            + (f"\nExisting Backend/API Files to preserve or refine:\n{backend_existing}" if backend_existing else "")
+            + f"Previous Reviewer Errors to Resolve:\n{formatted_errors}\n\n"
+            + "Emit all backend files now in delimited blocks:"
         )
 
-        print("Coder Pass 1: Generating Backend & Dual-Mode API Client...", flush=True)
-        backend_resp = llm.invoke(
-            [SystemMessage(content=backend_sys_prompt), HumanMessage(content=backend_user_msg)]
-        )
-        pass1_files = _extract_files(_extract_text(backend_resp))
+    messages = [SystemMessage(content=system_prompt), HumanMessage(content=prompt)]
 
-    # =========================================================================
-    # PASS 2: MODULAR MULTI-COMPONENT REACT + TAILWIND FRONTEND
-    # =========================================================================
-    api_js_code = pass1_files.get("/services/api.js") or pass1_files.get("services/api.js") or ""
-    api_summary = _summarize_api_js(api_js_code)
-    frontend_existing = _format_existing_context(
-        reference_files,
-        lambda p: "server" not in p.lower() and "api.js" not in p.lower(),
-    )
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError(
+            "Backend generation aborted before LLM invoke: shared cancel flag active."
+        )
+
+    resp = llm.invoke(messages)
+
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError(
+            "Backend generation aborted after LLM invoke: shared cancel flag active."
+        )
+
+    return extract_content(resp)
+
+
+def generate_frontend(
+    plan: str,
+    context: str,
+    api_spec_str: str,
+    formatted_errors: str,
+    llm,
+    requested_files: list[str] | None = None,
+    previous_files: dict[str, str] | None = None,
+    cancel_event: Any | None = None,
+    ui_theme: str = "dark",
+    attachments_text: str = "",
+) -> str:
+    """Generates React client files in delimited format."""
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError("Frontend generation aborted: shared cancel flag active.")
 
     theme_guidance = (
-        "Use a crisp, high-contrast LIGHT MODE Tailwind CSS palette (`bg-slate-50`, `bg-white`, `border-slate-200`, `text-slate-900`, subtle shadows, vibrant accent buttons)."
+        "Use a crisp LIGHT MODE Tailwind CSS palette (`bg-slate-50`, `bg-white`, `border-slate-200`, `text-slate-900`, subtle shadows)."
         if ui_theme == "light"
-        else "Use a sleek DARK MODE Tailwind CSS palette (`bg-slate-950`, `bg-slate-900/80`, `border-slate-800`, `text-slate-100`, glowing accent buttons)."
+        else "Use a sleek DARK MODE Tailwind CSS palette (`bg-slate-950`, `bg-slate-900/80`, `border-slate-800`, `text-slate-100`)."
     )
 
-    frontend_sys_prompt = f"""You are a Principal React UI/UX & Frontend Systems Engineer.
-Generate a rich, modular, multi-view React + Tailwind CSS application (designed for Sandpack React with Tailwind CDN enabled).
-Output each file wrapped strictly inside `<<<FILE:/path>>>` and `<<<END_FILE>>>` delimiters (raw unescaped code inside, NO JSON wrapper).
+    if requested_files and previous_files:
+        files_str = ", ".join(requested_files)
+        prev_blocks = []
+        for f in requested_files:
+            if f in previous_files:
+                prev_blocks.append(
+                    f"=== CURRENT FILE: {f} ===\n{previous_files[f]}\n=== END CURRENT FILE ==="
+                )
+        prev_context = "\n\n".join(prev_blocks) if prev_blocks else "No previous file content available."
 
-Frontend Technical Reference:
-{frontend_context}
+        system_prompt = f"""You are the Lead Frontend Engineer Agent.
+Your task is to update specific frontend files to resolve reviewer errors while keeping all existing functionality.
 
-API Client Contract (MUST match these exact imports and method names from `./services/api.js`):
-{api_summary}
+Key Technical Context:
+{context}
 
-REQUIRED MODULAR FILE STRUCTURE (Output `/App.js` FIRST):
-1. `<<<FILE:/App.js>>>`
-   - Main application shell with persistent Sidebar + Top Header + Multi-View content switching using React `useState('overview')` (3-4 distinct views: Overview Dashboard, Primary Entity Management, Secondary Workflow/Catalog View, Analytics/Settings).
-   - IMPORTANT: Do NOT use `react-router-dom`, `BrowserRouter`, or `Routes` — use simple React `useState` view state so navigation works reliably inside Sandpack iframe!
-   - Loads initial data from `./services/api.js`, manages loading/toast states, and coordinates updates across views.
-   - Use relative imports with `.js` extensions (e.g., `import Sidebar from './components/Sidebar.js';`).
-2. `<<<FILE:/components/Sidebar.js>>>`
-   - Sleek navigation rail with app branding, view buttons with `lucide-react` icons, live record count badges, and responsive collapse/mobile support.
-3. `<<<FILE:/components/Header.js>>>`
-   - Active page title, real-time search input, primary "+ New ..." action button, and connection status pill.
-4. `<<<FILE:/components/OverviewView.js>>>`
-   - Executive dashboard with 4 KPI summary cards, custom SVG/CSS bar or progress charts computed from live data, and a recent activity table/feed.
-5. `<<<FILE:/components/ManagementView.js>>>`
-   - Rich domain workspace (filter tabs, status pills, sortable table or interactive cards, inline status toggles, edit & delete triggers, empty state).
-6. `<<<FILE:/components/DetailModal.js>>>`
-   - Clean modal/drawer for creating, viewing, and editing records with domain-specific fields and validation.
-7. `<<<FILE:/styles.css>>>`
-   - Custom scrollbars, smooth transitions, and clean base styling (NO `@tailwind` directives and NO `overflow: hidden` on `body` — Tailwind CDN is loaded via HTML).
-8. `<<<FILE:/package.json>>>`
-   - Valid JSON: `{{ "dependencies": {{ "lucide-react": "latest" }} }}` (do NOT include `react`, `react-dom`, or `react-router-dom`).
+PREVIOUS CODE TO UPDATE:
+{prev_context}
 
-CRITICAL DESIGN & SAFETY RULES:
-- {theme_guidance}
-- Use rich Tailwind CSS classes (`rounded-2xl`, `grid`, `gap-5`, semantic status pills, etc.) for a polished modern SaaS UI tailored to the user's domain (NOT a generic to-do list).
-- Initialize array states with `useState([])` and guard array operations (`(items || []).map(...)`) and numeric formatting (`(Number(val) || 0).toFixed(2)`).
-- Match every default vs named import across `./components/*.js` and `./services/api.js` (`export default ComponentName` when importing `import ComponentName from ...`), and use standard `lucide-react` icon names only.
-- Output ONLY `<<<FILE:/path>>> ... <<<END_FILE>>>` blocks. Do NOT wrap in JSON."""
+CRITICAL RULES:
+1. Emit ONLY the requested files: {files_str}.
+2. Fix all reported frontend errors.
+3. Preserve UI theme styling ({theme_guidance}) and exact export/import matching.
+4. Emit each file inside delimited blocks without markdown commentary:
+=== FILE: /path ===
+<complete fixed code>
+=== END FILE ==="""
 
-    frontend_user_msg = (
-        f"User Request: {user_prompt}\n"
-        f"Target UI Theme: {ui_theme.upper()} MODE\n\n"
-        f"Architectural & UI Plan (Frontend):\n{frontend_plan}\n\n"
-        f"API Specification:\n{api_spec_str}\n\n"
-        + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
-        + f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
-        + (f"\nExisting Frontend Files to preserve or refine:\n{frontend_existing}" if frontend_existing else "")
-    )
+        prompt = f"""Target API Specification:\n{api_spec_str}\n\nReviewer Errors to Resolve (Frontend Only):\n{formatted_errors}\n\nRequested Files to Update: {files_str}\n\nEmit ONLY the requested files now in delimited blocks:"""
+    else:
+        system_prompt = f"""You are the Lead Frontend Engineer Agent.
+Generate the complete React + Tailwind CSS Frontend UI for the web application based on the architectural plan and API specification.
 
-    print("Coder Pass 2: Generating Modular React + Tailwind Frontend...", flush=True)
-    frontend_resp = llm.invoke(
-        [SystemMessage(content=frontend_sys_prompt), HumanMessage(content=frontend_user_msg)]
-    )
-    pass2_files = _extract_files(_extract_text(frontend_resp))
+Key Technical Context:
+{context}
 
-    files = {}
-    for source_dict in (pass1_files, pass2_files):
-        for path, code_content in source_dict.items():
-            norm_path = path if path.startswith("/") else f"/{path}"
-            files[norm_path] = code_content
+REQUIRED FRONTEND FILES:
+1. `/services/api.js`: The central ES module API client.
+   * Export BOTH named async helper functions AND default/named `api` object (`export const api = {{ ... }}; export default api;`) matching the exact REST endpoints in the API specification.
+   * Maintain a stateful in-memory mock store with 5-8 domain seed items. Attempt `fetch('http://localhost:5000' + endpoint)`. If fetch fails, mutate/read the stateful local mock store and ALWAYS return realistic JSON. NEVER return undefined!
+2. `/App.js`: Main React application component.
+   * MUST be named `/App.js`. MUST import `./styles.css` and `./services/api.js`.
+   * Do NOT use `react-router-dom` — use React `useState` view switching so multi-view navigation works cleanly inside Sandpack!
+   * Organize UI cleanly into modular components (`/components/Sidebar.js`, `/components/Header.js`, `/components/OverviewView.js`, `/components/ManagementView.js`, `/components/DetailModal.js`) and match default vs named imports strictly.
+   * Initialize collections defensively: `const [items, setItems] = useState([]);`.
+   * Defensive rendering: `(items || []).map(...)`. Format numbers safely: `(Number(val) || 0).toFixed(2)`.
+   * Use valid standard `lucide-react` icon names only.
+   * {theme_guidance}
+3. `/styles.css`: Clean base CSS scrollbars/transitions (do NOT include `@tailwind` directives or `overflow: hidden` on `body`).
+4. `/package.json`: Client package.json specifying pinned dependencies: {{ "dependencies": {{ "react": "18.3.1", "react-dom": "18.3.1", "lucide-react": "0.453.0" }} }}.
 
-    backend_files = {}
-    frontend_files = {}
-    for norm_path, code_content in files.items():
-        lower = norm_path.lower()
-        if lower.startswith("/server") or "server.js" in lower:
-            backend_files[norm_path] = code_content
-        elif lower == "/readme.md":
-            backend_files[norm_path] = code_content
-            frontend_files[norm_path] = code_content
-        else:
-            frontend_files[norm_path] = code_content
+CRITICAL FORMAT RULES:
+Emit each file inside delimited blocks without markdown commentary:
+=== FILE: /services/api.js ===
+<complete unescaped api client code>
+=== END FILE ===
 
-    code_status = (
-        f"Successfully generated {len(files)} modular full-stack files "
-        f"({len(backend_files)} backend, {len(frontend_files)} frontend) on iteration {iteration}."
-        if files
-        else "Failed to parse generated files."
-    )
+=== FILE: /App.js ===
+<complete unescaped React App code>
+=== END FILE ===
+
+=== FILE: /components/Sidebar.js ===
+<modular sidebar component>
+=== END FILE ===
+
+=== FILE: /styles.css ===
+<complete styles>
+=== END FILE ===
+
+=== FILE: /package.json ===
+<valid package.json with double quotes>
+=== END FILE ==="""
+
+        prompt = (
+            f"Plan & Requirements:\n{plan}\n\n"
+            f"Target UI Theme: {ui_theme.upper()} MODE\n\n"
+            f"Target API Specification:\n{api_spec_str}\n\n"
+            + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
+            + f"Previous Reviewer Errors to Resolve:\n{formatted_errors}\n\n"
+            + "Emit all frontend files now in delimited blocks:"
+        )
+
+    messages = [SystemMessage(content=system_prompt), HumanMessage(content=prompt)]
+
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError(
+            "Frontend generation aborted before LLM invoke: shared cancel flag active."
+        )
+
+    resp = llm.invoke(messages)
+
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError(
+            "Frontend generation aborted after LLM invoke: shared cancel flag active."
+        )
+
+    return extract_content(resp)
+
+
+def re_request_single_file(
+    missing_file: str,
+    role_type: str,
+    plan: str,
+    api_spec_str: str,
+    llm,
+    cancel_event: Any | None = None,
+) -> str | None:
+    """Targeted re-request when a single required file failed to parse or was omitted."""
+    if cancel_event and cancel_event.is_set():
+        return None
 
     print(
-        f"Coder Agent (iter {iteration}): {len(backend_files)} backend files, {len(frontend_files)} frontend files.",
+        f"Coder Agent: Re-requesting missing required file '{missing_file}' ({role_type})...",
+        flush=True,
+    )
+    prompt = f"""You are the {role_type} Engineer Agent.
+The required file '{missing_file}' was omitted or failed to parse in your previous output.
+Generate ONLY the file '{missing_file}' right now in the exact delimited format:
+
+=== FILE: {missing_file} ===
+<complete unescaped code>
+=== END FILE ===
+
+Plan Reference:
+{plan[:1000]}
+API Spec Reference:
+{api_spec_str}
+"""
+    try:
+        if cancel_event and cancel_event.is_set():
+            return None
+        resp = llm.invoke([HumanMessage(content=prompt)])
+        if cancel_event and cancel_event.is_set():
+            return None
+        parsed = parse_delimited_files(extract_content(resp))
+        norm_key = missing_file if missing_file.startswith("/") else f"/{missing_file}"
+        if norm_key in parsed:
+            return parsed[norm_key]
+        for k, v in parsed.items():
+            if k.lower().endswith(missing_file.lower().lstrip("/")):
+                return v
+    except Exception as err:
+        print(f"Failed to recover file {missing_file}: {err}", flush=True)
+    return None
+
+
+def coder_node(state: dict[str, Any]) -> dict[str, Any]:
+    cancel_event = state.get("cancel_event")
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError("Coder execution aborted: shared cancel flag is active.")
+
+    current_attempt = state.get("attempt", 0) + 1
+    attempt_timeout = float(os.getenv("GENERATION_TIMEOUT", "180"))
+    print(
+        f"--- CODER AGENT (PARALLEL DUAL GENERATION, ATTEMPT {current_attempt}, TIMEOUT {attempt_timeout}s) ---",
+        flush=True,
+    )
+    plan = state.get("plan", "")[:3200]
+    ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
+    attachments_text = _format_attachments_text(state.get("attachments") or [])
+
+    max_context_tokens = int(os.getenv("MAX_CONTEXT_TOKENS", "2500"))
+    context = build_budgeted_context(state, max_tokens=max_context_tokens)
+
+    raw_errors = state.get("errors", [])
+    api_spec = state.get("api_spec", [])
+    api_spec_str = json.dumps(api_spec, indent=2) if api_spec else "Derive REST endpoints based on plan."
+
+    # Previous files from prior attempts or Refine Mode existing_files
+    prev_files = dict(state.get("files") or state.get("existing_files") or {})
+    prev_backend_files = dict(state.get("backend_files") or {})
+    prev_frontend_files = dict(state.get("frontend_files") or {})
+
+    if not prev_backend_files and prev_files:
+        prev_backend_files = {
+            k: v for k, v in prev_files.items() if "server" in k or k == "/server.js"
+        }
+    if not prev_frontend_files and prev_files:
+        prev_frontend_files = {
+            k: v for k, v in prev_files.items() if "server" not in k and k != "/server.js"
+        }
+
+    is_retry = bool(prev_files) and bool(raw_errors) and current_attempt > 1
+    llm = get_llm()
+
+    if is_retry:
+        backend_errors = [e for e in raw_errors if is_backend_error(e)]
+        frontend_errors = [e for e in raw_errors if not is_backend_error(e)]
+
+        backend_req_files = (
+            extract_files_from_errors(backend_errors, REQUIRED_BACKEND_FILES)
+            if backend_errors
+            else []
+        )
+        frontend_req_files = (
+            extract_files_from_errors(frontend_errors, REQUIRED_FRONTEND_FILES)
+            if frontend_errors
+            else []
+        )
+
+        run_backend = bool(backend_req_files)
+        run_frontend = bool(frontend_req_files)
+
+        fmt_backend_errors = format_structured_errors(backend_errors)
+        fmt_frontend_errors = format_structured_errors(frontend_errors)
+    else:
+        run_backend = True
+        run_frontend = True
+        backend_req_files = list(REQUIRED_BACKEND_FILES)
+        frontend_req_files = list(REQUIRED_FRONTEND_FILES)
+        fmt_backend_errors = "None"
+        fmt_frontend_errors = "None"
+
+    backend_output = ""
+    frontend_output = ""
+
+    executor = ThreadPoolExecutor(max_workers=2)
+    futures = {}
+    try:
+        if run_backend:
+            print(
+                f"Coder: Launching Backend thread (requesting: {backend_req_files})...",
+                flush=True,
+            )
+            futures["backend"] = executor.submit(
+                generate_backend,
+                plan,
+                context,
+                api_spec_str,
+                fmt_backend_errors,
+                llm,
+                backend_req_files if is_retry else None,
+                prev_backend_files if is_retry else None,
+                cancel_event,
+                attachments_text,
+            )
+        if run_frontend:
+            print(
+                f"Coder: Launching Frontend thread (requesting: {frontend_req_files})...",
+                flush=True,
+            )
+            futures["frontend"] = executor.submit(
+                generate_frontend,
+                plan,
+                context,
+                api_spec_str,
+                fmt_frontend_errors,
+                llm,
+                frontend_req_files if is_retry else None,
+                prev_frontend_files if is_retry else None,
+                cancel_event,
+                ui_theme,
+                attachments_text,
+            )
+
+        if futures:
+            done, not_done = concurrent.futures.wait(
+                futures.values(),
+                timeout=attempt_timeout,
+                return_when=concurrent.futures.ALL_COMPLETED,
+            )
+
+            if not_done or (cancel_event and cancel_event.is_set()):
+                if cancel_event:
+                    cancel_event.set()
+                for f in not_done:
+                    f.cancel()
+                raise TimeoutError(
+                    f"Coder attempt {current_attempt} timed out after {attempt_timeout}s per-attempt budget."
+                )
+
+            if "backend" in futures:
+                backend_output = futures["backend"].result()
+            if "frontend" in futures:
+                frontend_output = futures["frontend"].result()
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    new_backend_files = parse_delimited_files(backend_output) if backend_output else {}
+    new_frontend_files = parse_delimited_files(frontend_output) if frontend_output else {}
+
+    target_backend_req = backend_req_files if is_retry else REQUIRED_BACKEND_FILES
+    for req_file in target_backend_req:
+        if req_file not in new_backend_files and req_file not in prev_backend_files:
+            if cancel_event and cancel_event.is_set():
+                break
+            recovered = re_request_single_file(
+                req_file, "Backend", plan, api_spec_str, llm, cancel_event=cancel_event
+            )
+            if recovered:
+                new_backend_files[req_file] = recovered
+
+    target_frontend_req = frontend_req_files if is_retry else REQUIRED_FRONTEND_FILES
+    for req_file in target_frontend_req:
+        if req_file not in new_frontend_files and req_file not in prev_frontend_files:
+            if cancel_event and cancel_event.is_set():
+                break
+            recovered = re_request_single_file(
+                req_file, "Frontend", plan, api_spec_str, llm, cancel_event=cancel_event
+            )
+            if recovered:
+                new_frontend_files[req_file] = recovered
+
+    final_backend_files = dict(prev_backend_files)
+    final_backend_files.update(new_backend_files)
+
+    final_frontend_files = dict(prev_frontend_files)
+    final_frontend_files.update(new_frontend_files)
+
+    merged_files = dict(prev_files)
+    merged_files.update(final_backend_files)
+    merged_files.update(final_frontend_files)
+
+    print(
+        f"Coder Agent produced {len(new_backend_files)} new backend, {len(new_frontend_files)} new frontend "
+        f"({len(merged_files)} total active files) on attempt {current_attempt}.",
         flush=True,
     )
 
     return {
-        "code": code_status,
-        "files": files,
-        "backend_files": backend_files,
-        "frontend_files": frontend_files,
-        "iteration": iteration,
+        "code": f"Generated {len(merged_files)} files via parallel delimited blocks.",
+        "files": merged_files,
+        "backend_files": final_backend_files,
+        "frontend_files": final_frontend_files,
+        "attempt": current_attempt,
+        "cancel_event": cancel_event,
     }

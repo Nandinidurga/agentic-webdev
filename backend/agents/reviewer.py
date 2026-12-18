@@ -2,7 +2,11 @@ import json
 import os
 import re
 import subprocess
-import tempfile
+import sys
+
+# Ensure backend root is in Python path for local module imports
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from validators import StructuredError, validate_all
 
 
 def heal_frontend_code(code: str) -> str:
@@ -10,18 +14,15 @@ def heal_frontend_code(code: str) -> str:
     Safely injects defensive runtime guards into React code for Sandpack preview:
     - Converts uninitialized useState() / useState(undefined) to useState([])
     - Guards array iteration methods (.map, .filter, .reduce, .forEach, .some, .every)
-      without corrupting string methods like .slice()
+      without corrupting chained `.data.map(` or `.slice()`
     - Guards .toFixed() against null/undefined values
     """
     if not code or not isinstance(code, str):
         return code
 
-    # 1. Uninitialized useState() or useState(undefined)
     code = re.sub(r"useState\s*\(\s*\)", "useState([])", code)
     code = re.sub(r"useState\s*\(\s*undefined\s*\)", "useState([])", code)
 
-    # 2. Defensive array-only methods (intentionally excludes .slice to preserve String.prototype.slice
-    #    and excludes `.` in lookbehind so `res?.data.map(` or `fn().items.map(` is never corrupted)
     array_pattern = (
         r"(?<![\)\w\?\]\.])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)"
         r"\.(map|filter|reduce|forEach|some|every)\("
@@ -37,7 +38,6 @@ def heal_frontend_code(code: str) -> str:
 
     code = re.sub(array_pattern, array_repl, code)
 
-    # 3. Defensive number formatting
     fixed_pattern = r"(?<!Number\()(?<![\.\)\]\w])\b([a-zA-Z_$][a-zA-Z0-9_$\.]*)\.toFixed\("
 
     def fixed_repl(match):
@@ -47,63 +47,10 @@ def heal_frontend_code(code: str) -> str:
         return f"(Number({expr}) || 0).toFixed("
 
     code = re.sub(fixed_pattern, fixed_repl, code)
-
     return code
 
 
-def _check_node_syntax(js_code: str) -> str:
-    """Runs `node --check` on JS code if Node.js is available. Returns error string or ''."""
-    if not js_code or not isinstance(js_code, str):
-        return ""
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".js", encoding="utf-8", delete=False
-        ) as tmp:
-            tmp.write(js_code)
-            tmp_path = tmp.name
-
-        proc = subprocess.run(
-            ["node", "--check", tmp_path],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "Unknown JS syntax error").strip()
-            return err.replace(tmp_path, "/server.js")
-        return ""
-    except FileNotFoundError:
-        return ""
-    except Exception as e:
-        return f"Syntax check error: {e}"
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-
-
-def _resolve_relative_import(source_path: str, import_spec: str, all_paths_lower: set) -> bool:
-    """Checks whether a relative import like './components/Sidebar' exists in generated files."""
-    base_dir = os.path.dirname(source_path).replace("\\", "/")
-    joined = os.path.normpath(os.path.join(base_dir, import_spec)).replace("\\", "/")
-    if not joined.startswith("/"):
-        joined = "/" + joined
-    lower = joined.lower()
-    candidates = [
-        lower,
-        f"{lower}.js",
-        f"{lower}.jsx",
-        f"{lower}.ts",
-        f"{lower}.tsx",
-        f"{lower}/index.js",
-    ]
-    return any(c in all_paths_lower for c in candidates)
-
-
-def _heal_unknown_lucide_icons(code: str, bad_icons: list) -> str:
+def _heal_unknown_lucide_icons(code: str, bad_icons: list[str]) -> str:
     """Rewrites unknown lucide-react named imports to a safe fallback alias (`CircleDot as Foo`)."""
     if not code or not bad_icons:
         return code
@@ -114,7 +61,6 @@ def _heal_unknown_lucide_icons(code: str, bad_icons: list) -> str:
         parts = [p.strip() for p in brace_body.split(",") if p.strip()]
         rebuilt = []
         for part in parts:
-            # Skip already aliased specs unless base is unknown
             if " as " in part:
                 src_name, local_name = [x.strip() for x in part.split(" as ", 1)]
                 if src_name in bad_set:
@@ -135,7 +81,7 @@ def _heal_unknown_lucide_icons(code: str, bad_icons: list) -> str:
     )
 
 
-def _run_frontend_ast_validation(files: dict) -> dict:
+def _run_frontend_ast_validation(files: dict[str, str]) -> dict:
     """Runs validate_frontend.js via Node to parse JSX/JS AST, verify exports/imports, and check icons."""
     validator_path = os.path.join(os.path.dirname(__file__), "validate_frontend.js")
     if not os.path.exists(validator_path):
@@ -156,23 +102,35 @@ def _run_frontend_ast_validation(files: dict) -> dict:
 
 
 def reviewer_node(state):
-    print("--- REVIEWER AGENT (FULL-STACK VALIDATION & SYNTAX CHECK) ---", flush=True)
+    print("--- REVIEWER AGENT (FULL-STACK VALIDATION) ---")
+    cancel_event = state.get("cancel_event")
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError("Reviewer execution aborted: shared cancel flag active.")
+
     files = dict(state.get("files", {}))
     backend_files = dict(state.get("backend_files", {}))
     frontend_files = dict(state.get("frontend_files", {}))
     api_spec = state.get("api_spec", [])
+    current_attempt = state.get("attempt", 0)
 
-    errors_list = []
-    validation_logs = []
+    structured_errors: list[StructuredError] = []
+    validation_logs: list[str] = []
 
     if not files:
-        errors_list.append("Critical: No files were generated or JSON could not be parsed.")
+        structured_errors.append(
+            {
+                "file": "general",
+                "line": 1,
+                "rule": "syntax",
+                "message": "Critical: No files were generated or JSON could not be parsed.",
+            }
+        )
     else:
         validation_logs.append(
             f"Received {len(files)} total files ({len(backend_files)} backend, {len(frontend_files)} frontend)."
         )
 
-        # 1. Validate Backend Files
+        # 1. Structural requirements: Backend Server
         server_code = None
         for path, code in files.items():
             if path.lower().endswith("server.js"):
@@ -180,119 +138,51 @@ def reviewer_node(state):
                 break
 
         if not server_code:
-            errors_list.append(
-                "Backend Error: Missing `/server.js`. The application must include an Express.js server."
+            structured_errors.append(
+                {
+                    "file": "/server.js",
+                    "line": 1,
+                    "rule": "route-contract",
+                    "message": "Backend Error: Missing `/server.js`. The application must include an Express.js server.",
+                }
             )
         else:
-            validation_logs.append("Backend Check: Found `/server.js`.")
+            validation_logs.append("Backend Check: Found /server.js.")
+            if "cors" not in server_code.lower():
+                structured_errors.append(
+                    {
+                        "file": "/server.js",
+                        "line": 1,
+                        "rule": "route-contract",
+                        "message": "Backend Warning: CORS middleware is recommended to avoid browser network errors.",
+                    }
+                )
 
-            if "express" not in server_code:
-                errors_list.append("Backend Error: `/server.js` does not import Express.")
-            if "cors" not in server_code:
-                errors_list.append("Backend Error: `/server.js` missing `app.use(cors())`.")
-            if "app.listen" not in server_code and "server.listen" not in server_code:
-                errors_list.append("Backend Error: `/server.js` missing `app.listen(...)`.")
-
-            syntax_err = _check_node_syntax(server_code)
-            if syntax_err:
-                errors_list.append(f"Backend Syntax Error in `/server.js`: {syntax_err[:400]}")
-            else:
-                validation_logs.append("Backend Check: `node --check` passed on `/server.js`.")
-
-            if api_spec:
-                missing_routes = []
-                for endpoint in api_spec:
-                    ep_path = endpoint.get("path", "")
-                    route_snippet = ep_path.split("?")[0]
-                    if route_snippet and route_snippet not in server_code:
-                        missing_routes.append(f"{endpoint.get('method', 'GET')} {route_snippet}")
-
-                if missing_routes and len(missing_routes) > len(api_spec) // 2:
-                    errors_list.append(
-                        f"Backend Warning: Planned endpoints missing in `/server.js`: {', '.join(missing_routes[:4])}."
-                    )
-                else:
-                    validation_logs.append("Backend Check: Endpoints verified against API specification.")
-
-        # 2. Validate Frontend Entry & Modular Imports
-        app_code = files.get("/App.js") or files.get("App.js")
-        if not app_code:
-            for path, code in files.items():
-                if path.lower().endswith("/app.js") or path.lower() == "app.js":
-                    app_code = code
-                    break
+        # 2. Structural requirements: Frontend Entrypoint
+        app_code = None
+        for path, code in files.items():
+            if (
+                path.lower().endswith("/app.js")
+                or path.lower() == "app.js"
+                or path.lower().endswith("/app.tsx")
+                or path.lower().endswith("/app.jsx")
+            ):
+                app_code = code
+                break
 
         if not app_code:
-            errors_list.append("Frontend Error: Missing main React component `/App.js`.")
-        else:
-            validation_logs.append("Frontend Check: Found `/App.js`.")
-            if "export default" not in app_code and "export {" not in app_code:
-                errors_list.append("Frontend Error: `/App.js` does not have a default export.")
-
-        # Block react-router-dom which breaks sandboxed iframe URLs
-        for path, code in files.items():
-            lower = path.lower()
-            if not lower.startswith("/server") and "server.js" not in lower and lower.endswith((".js", ".jsx")):
-                if "react-router-dom" in str(code):
-                    errors_list.append(
-                        f"Frontend Error: `{path}` imports `react-router-dom`. Use React `useState` view switching instead."
-                    )
-                    break
-
-        # Verify relative imports resolve to generated files
-        all_paths_lower = {
-            (p if p.startswith("/") else f"/{p}").lower() for p in files.keys()
-        }
-        missing_imports = []
-        for path, code in files.items():
-            lower = path.lower()
-            if not lower.startswith("/server") and "server.js" not in lower and lower.endswith((".js", ".jsx")):
-                for imp in re.findall(r"""import\s+[\s\S]*?from\s+['"](\.[^'"]+)['"]""", str(code)):
-                    if imp.endswith(".css"):
-                        continue
-                    norm_src = path if path.startswith("/") else f"/{path}"
-                    if not _resolve_relative_import(norm_src, imp, all_paths_lower):
-                        missing_imports.append(f"{norm_src} -> {imp}")
-
-        if missing_imports:
-            errors_list.append(
-                f"Frontend Import Error: Missing referenced modules: {', '.join(missing_imports[:5])}."
+            structured_errors.append(
+                {
+                    "file": "/App.js",
+                    "line": 1,
+                    "rule": "syntax",
+                    "message": "Frontend Error: Missing primary React component (/App.js).",
+                }
             )
         else:
-            validation_logs.append("Frontend Check: All relative component/service imports resolved.")
+            validation_logs.append("Frontend Check: Found React entry component.")
 
-        # 3. Validate API Client Service
-        api_client_code = files.get("/services/api.js") or files.get("services/api.js")
-        if not api_client_code:
-            for path, code in files.items():
-                if "api.js" in path.lower():
-                    api_client_code = code
-                    break
-
-        if not api_client_code:
-            errors_list.append("Frontend Error: Missing `/services/api.js` dual-mode API client.")
-        else:
-            validation_logs.append("Frontend Check: Found `/services/api.js` client module.")
-
-        # 4. Auto-heal frontend React components and services BEFORE AST syntax validation
-        healed_count = 0
-        for path, code in list(files.items()):
-            lower = path.lower()
-            if not lower.startswith("/server") and "server.js" not in lower:
-                if lower.endswith((".js", ".jsx", ".tsx", ".ts")):
-                    healed = heal_frontend_code(code)
-                    if healed != code:
-                        files[path] = healed
-                        if path in frontend_files:
-                            frontend_files[path] = healed
-                        healed_count += 1
-
-        if healed_count > 0:
-            validation_logs.append(
-                f"Auto-Healer: Injected runtime defensive guards into {healed_count} frontend file(s)."
-            )
-
-        # 4b. Full Babel JSX/JS AST + Export/Import + Lucide icon verification
+        # 3. Auto-heal unknown lucide-react icons & optionally apply safe regex healer
         ast_report = _run_frontend_ast_validation(files)
         unknown_icons = ast_report.get("unknownLucideIcons") or {}
         if unknown_icons:
@@ -312,44 +202,63 @@ def reviewer_node(state):
                 )
                 ast_report = _run_frontend_ast_validation(files)
 
-        ast_errors = ast_report.get("errors") or []
+        if os.getenv("HEAL_REGEX", "0") == "1":
+            for path, code in list(files.items()):
+                lower = path.lower()
+                if not lower.startswith("/server") and "server.js" not in lower:
+                    if lower.endswith((".js", ".jsx", ".tsx", ".ts")):
+                        healed = heal_frontend_code(code)
+                        if healed != code:
+                            files[path] = healed
+                            if path in frontend_files:
+                                frontend_files[path] = healed
+
+        # 4. Run full AST & static validators suite
+        static_errors = validate_all(files, api_spec)
+        structured_errors.extend(static_errors)
+
+        # 5. Surface any export mismatch / missing relative module errors from Babel AST check
         if ast_report.get("parserAvailable"):
-            if ast_errors:
-                errors_list.extend(ast_errors[:6])
-            else:
-                validation_logs.append("Frontend AST Check: All JSX/JS syntax and exports verified.")
+            for ast_err in ast_report.get("errors") or []:
+                if "Export Mismatch" in ast_err or "imports missing module" in ast_err:
+                    structured_errors.append(
+                        {
+                            "file": "/App.js",
+                            "line": 1,
+                            "rule": "syntax",
+                            "message": ast_err,
+                        }
+                    )
 
-        # 5. Validate and auto-heal package.json files
-        for path, code in list(files.items()):
-            if "package.json" in path.lower() and isinstance(code, str):
-                cleaned_pkg = code.strip()
-                if "'" in cleaned_pkg and '"' not in cleaned_pkg:
-                    cleaned_pkg = cleaned_pkg.replace("'", '"')
-                try:
-                    json.loads(cleaned_pkg)
-                    if cleaned_pkg != code:
-                        files[path] = cleaned_pkg
-                        if path in frontend_files:
-                            frontend_files[path] = cleaned_pkg
-                        if path in backend_files:
-                            backend_files[path] = cleaned_pkg
-                except Exception as pkg_err:
-                    errors_list.append(f"Invalid JSON in `{path}`: {pkg_err}")
-
-    errors = "\n".join(errors_list)
     execution_result = "\n".join(validation_logs)
 
-    if errors:
-        print(f"Reviewer identified issues:\n{errors}", flush=True)
+    if structured_errors:
+        err_summary = "\n".join(
+            [
+                f"[{e['file']}:{e['line']}] ({e['rule']}) {e['message']}"
+                for e in structured_errors
+            ]
+        )
+        print(
+            f"Reviewer identified {len(structured_errors)} issues (attempt {current_attempt}):\n{err_summary}"
+        )
     else:
         print("Reviewer: Full-stack validation passed successfully!", flush=True)
         execution_result += "\nAll full-stack validation checks passed."
 
     return {
         "execution_result": execution_result,
-        "backend_test_results": "Backend Node syntax & route checks passed." if not errors else errors,
-        "errors": errors,
+        "backend_test_results": (
+            "Backend static validation complete."
+            if not structured_errors
+            else "\n".join(
+                [f"[{e['file']}:{e['line']}] {e['message']}" for e in structured_errors]
+            )
+        ),
+        "errors": structured_errors,
         "files": files,
         "frontend_files": frontend_files,
         "backend_files": backend_files,
+        "attempt": current_attempt,
+        "cancel_event": cancel_event,
     }

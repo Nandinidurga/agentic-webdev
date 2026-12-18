@@ -1,17 +1,25 @@
-from langgraph.graph import StateGraph, END
-from state import AgentState
-from agents.orchestrator import orchestrator_node
-from agents.knowledge import knowledge_node
+import os
+
 from agents.coder import coder_node
+from agents.knowledge import knowledge_node
+from agents.orchestrator import orchestrator_node
 from agents.reviewer import reviewer_node
+from langgraph.graph import END, StateGraph
+from state import AgentState
 
 
 def should_continue(state):
-    errors = state.get("errors")
-    iteration = state.get("iteration", 0)
+    cancel_event = state.get("cancel_event")
+    if cancel_event and cancel_event.is_set():
+        print("Workflow execution aborted: shared cancel flag active, terminating loop.")
+        return END
 
-    if errors and iteration < 3:
-        print(f"Errors found (iteration {iteration}/3), returning to coder...", flush=True)
+    errors = state.get("errors")
+    attempt = state.get("attempt", 0)
+    max_attempts = int(os.getenv("MAX_ATTEMPTS", "3"))
+
+    if errors and attempt < max_attempts:
+        print(f"Errors found, returning to coder (attempt {attempt}/{max_attempts})...")
         return "coder"
     return END
 

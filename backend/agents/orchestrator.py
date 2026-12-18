@@ -3,9 +3,9 @@ import html
 import json
 import os
 import re
-from langchain_core.messages import SystemMessage, HumanMessage
-from llm_factory import get_llm
 
+from langchain_core.messages import HumanMessage, SystemMessage
+from llm_factory import get_llm
 
 ACCENT_PALETTES = {
     "blue": ("#3b82f6", "#6366f1", "#1d4ed8"),
@@ -486,6 +486,9 @@ def _build_human_content(prompt: str, attachments: list, existing_summary: str) 
 
 def orchestrator_node(state):
     print("--- ORCHESTRATOR AGENT ---", flush=True)
+    cancel_event = state.get("cancel_event")
+    if cancel_event and cancel_event.is_set():
+        raise TimeoutError("Orchestrator execution aborted: shared cancel flag active.")
     ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
 
     # Passthrough if user already approved a preview blueprint
@@ -519,7 +522,7 @@ def orchestrator_node(state):
         else "Target Visual Theme: DARK MODE (deep slate-950 background, slate-900 cards, crisp light typography)."
     )
 
-    system_prompt = f"""You are the Principal Solutions Architect & Lead UI/UX Planner for a Full-Stack AI Web Application Studio.
+    system_prompt = f"""You are the Lead Architect & Orchestrator for a Full-Stack AI Web Application Studio.
 Your job is to design comprehensive, multi-module, production-grade web applications (NOT minimal single-list demos).
 {theme_line}
 If the user attached reference files (schemas, JSON, specs, CSVs, code, or UI screenshots), incorporate their exact entities, fields, and layout cues into the plan.
@@ -608,8 +611,10 @@ Output a clear, structured Markdown specification followed by the ```json:api_sp
             for raw_arr in json_arrays:
                 try:
                     parsed = json.loads(raw_arr)
-                    if isinstance(parsed, list) and len(parsed) > 0 and (
-                        "path" in parsed[0] or "method" in parsed[0]
+                    if (
+                        isinstance(parsed, list)
+                        and len(parsed) > 0
+                        and ("path" in parsed[0] or "method" in parsed[0])
                     ):
                         api_spec = parsed
                         break

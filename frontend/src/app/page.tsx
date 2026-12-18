@@ -277,7 +277,9 @@ export default function Home() {
         if (res.ok && resData && resData.status !== "error") {
           return resData;
         }
-        const errMsg = resData?.detail || resData?.message || `Server returned ${res.status}: ${res.statusText}`;
+        const rawDetail = resData?.detail;
+        const detailMsg = typeof rawDetail === "string" ? rawDetail : rawDetail?.message;
+        const errMsg = detailMsg || resData?.message || `Server returned ${res.status}: ${res.statusText}`;
         lastError = new Error(errMsg);
         if (resData && (resData.detail || resData.message)) {
           break;
@@ -1548,7 +1550,6 @@ export default api;
         </div>
       </div>
       )}
-      
     </div>
   );
 }

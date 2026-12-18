@@ -1,31 +1,88 @@
+"""
+Agentic Full-Stack Web Development Studio - Core FastAPI Backend
+
+Coordinates the multi-agent cognitive loop powered by LangGraph:
+- Orchestrator: System architecture, API spec planning & pre-build Demo Picture rendering
+- Knowledge Dual RAG: Context retrieval for backend and frontend libraries
+- Coder: Modular generation of Node.js/Express and React + Tailwind code
+- Reviewer: Deterministic AST & static validator suite with structured errors
+"""
+
+import asyncio
 import base64
 import io
+import logging
 import os
-from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException
+import threading
+import time
+import uuid
+from typing import Any, Optional
+
+from dotenv import find_dotenv, load_dotenv
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from dotenv import load_dotenv, find_dotenv
+from pydantic import BaseModel, Field, field_validator
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 load_dotenv(find_dotenv())
 
 if "HF_TOKEN" in os.environ and "HUGGINGFACEHUB_API_TOKEN" not in os.environ:
     os.environ["HUGGINGFACEHUB_API_TOKEN"] = os.environ["HF_TOKEN"]
 
-app = FastAPI(title="Agentic Web Dev API")
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+)
+logger = logging.getLogger("agentic-studio")
+
+START_TIME = time.time()
+MAX_PROMPT_LENGTH = int(os.getenv("MAX_PROMPT_LENGTH", "8000"))
+GENERATION_TIMEOUT_SECONDS = int(os.getenv("GENERATION_TIMEOUT", "180"))
+
+limiter = Limiter(key_func=get_remote_address)
+
+app = FastAPI(
+    title="Agentic Full-Stack Studio Backend",
+    version="2.2.0",
+    description="Multi-Agent Full-Stack Software Engineering Engine",
+)
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+raw_origins = os.getenv(
+    "FRONTEND_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001",
+)
+allowed_origins = [orig.strip() for orig in raw_origins.split(",") if orig.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3001",
-    ],
+    allow_origins=allowed_origins,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+_graph = None
+
+
+def get_graph():
+    global _graph
+    if _graph is None:
+        try:
+            from graph import create_graph
+
+            _graph = create_graph()
+        except Exception as e:
+            logger.error(f"Failed to initialize multi-agent LangGraph workflow: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Graph initialization failed: {e}",
+            )
+    return _graph
 
 
 class AttachmentItem(BaseModel):
@@ -36,25 +93,37 @@ class AttachmentItem(BaseModel):
 
 
 class PromptRequest(BaseModel):
-    prompt: str = Field(..., min_length=1, max_length=8000)
+    prompt: str = Field(..., description="Application specification prompt", min_length=1)
     ui_theme: Optional[str] = "dark"
-    attachments: Optional[List[AttachmentItem]] = None
-    existing_files: Optional[Dict[str, str]] = None
+    attachments: Optional[list[AttachmentItem]] = None
+    existing_files: Optional[dict[str, str]] = None
     approved_plan: Optional[str] = None
-    approved_api_spec: Optional[List[Dict[str, Any]]] = None
-    approved_demo_spec: Optional[Dict[str, Any]] = None
+    approved_api_spec: Optional[list[dict[str, Any]]] = None
+    approved_demo_spec: Optional[dict[str, Any]] = None
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Prompt cannot be empty or whitespace only.")
+        if len(clean) > MAX_PROMPT_LENGTH:
+            raise ValueError(
+                f"Prompt length exceeds maximum allowed length of {MAX_PROMPT_LENGTH} characters "
+                f"(received {len(clean)} characters)."
+            )
+        return clean
 
 
-def _normalize_attachments(items: Optional[List[AttachmentItem]]) -> List[Dict[str, Any]]:
+def _normalize_attachments(items: Optional[list[AttachmentItem]]) -> list[dict[str, Any]]:
     if not items:
         return []
-    normalized: List[Dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     for item in items[:10]:
         name = (item.name or "file").strip()
         mime = (item.mime_type or "text/plain").lower()
         content = item.content or ""
 
-        # Extract text from uploaded PDFs using pypdf
         if item.is_base64 and (name.lower().endswith(".pdf") or "pdf" in mime):
             try:
                 from pypdf import PdfReader
@@ -62,7 +131,9 @@ def _normalize_attachments(items: Optional[List[AttachmentItem]]) -> List[Dict[s
                 raw_b64 = content.split(",", 1)[1] if "," in content else content
                 pdf_bytes = base64.b64decode(raw_b64)
                 reader = PdfReader(io.BytesIO(pdf_bytes))
-                extracted = "\n".join(page.extract_text() or "" for page in reader.pages[:15]).strip()
+                extracted = "\n".join(
+                    page.extract_text() or "" for page in reader.pages[:15]
+                ).strip()
                 normalized.append(
                     {
                         "name": name,
@@ -93,19 +164,53 @@ def _normalize_attachments(items: Optional[List[AttachmentItem]]) -> List[Dict[s
     return normalized
 
 
+@app.get("/")
+def read_root():
+    return {
+        "status": "online",
+        "service": "Agentic Full-Stack Studio Backend",
+        "version": "2.2.0",
+        "docs": "/docs",
+    }
+
+
+@app.get("/health")
+def health_check():
+    groq_configured = bool(os.getenv("GROQ_API_KEY"))
+    gemini_configured = bool(os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))
+    chroma_exists = os.path.exists("./chroma_db")
+
+    return {
+        "status": "healthy",
+        "uptime": round(time.time() - START_TIME, 2),
+        "llm_providers": {
+            "groq_configured": groq_configured,
+            "gemini_configured": gemini_configured,
+            "active_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+            if groq_configured
+            else os.getenv("LLM_MODEL", "gemini-2.5-flash"),
+        },
+        "rag_vector_store": {"chroma_db_present": chroma_exists},
+        "config": {
+            "max_attempts": int(os.getenv("MAX_ATTEMPTS", "3")),
+            "generation_timeout": GENERATION_TIMEOUT_SECONDS,
+        },
+    }
+
+
 @app.post("/preview")
-def preview_app(request: PromptRequest):
+def preview_app(body: PromptRequest):
     """Generates an architectural blueprint & UI demo pictures for user approval before full generation."""
     try:
         from agents.orchestrator import orchestrator_node
 
-        theme = "light" if (request.ui_theme or "").lower() == "light" else "dark"
+        theme = "light" if (body.ui_theme or "").lower() == "light" else "dark"
         state = {
-            "prompt": request.prompt.strip(),
+            "prompt": body.prompt,
             "ui_theme": theme,
-            "attachments": _normalize_attachments(request.attachments),
-            "existing_files": request.existing_files or {},
-            "iteration": 0,
+            "attachments": _normalize_attachments(body.attachments),
+            "existing_files": body.existing_files or {},
+            "attempt": 0,
         }
         result = orchestrator_node(state)
 
@@ -119,37 +224,75 @@ def preview_app(request: PromptRequest):
             "demo_images": result.get("demo_images", {}),
         }
     except Exception as e:
-        import traceback
-
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        req_id = str(uuid.uuid4())
+        logger.error(f"[Request ID {req_id}] Preview generation failed: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "message": "Failed to generate demo preview.",
+                "request_id": req_id,
+            },
+        )
 
 
 @app.post("/generate")
-def generate_app(request: PromptRequest):
+@limiter.limit(os.getenv("RATE_LIMIT", "10/minute"))
+async def generate_app(request: Request, body: PromptRequest):
+    """
+    Main agentic entry point: runs the LangGraph cognitive loop
+    (Orchestrator -> Knowledge Dual RAG -> Coder -> Reviewer Static Validators).
+    Includes slowapi rate limiting, per-attempt generation timeout, and sanitized error responses.
+    """
+    cancel_event = threading.Event()
+    max_attempts = int(os.getenv("MAX_ATTEMPTS", "3"))
+    attempt_timeout = float(GENERATION_TIMEOUT_SECONDS)
+    total_timeout = attempt_timeout * max_attempts + 30.0
+
     try:
-        from graph import create_graph
-
-        graph = create_graph()
-        theme = "light" if (request.ui_theme or "").lower() == "light" else "dark"
-        initial_state: Dict[str, Any] = {
-            "prompt": request.prompt.strip(),
+        graph = get_graph()
+        theme = "light" if (body.ui_theme or "").lower() == "light" else "dark"
+        initial_state: dict[str, Any] = {
+            "prompt": body.prompt,
             "ui_theme": theme,
-            "attachments": _normalize_attachments(request.attachments),
-            "existing_files": request.existing_files or {},
-            "iteration": 0,
+            "attachments": _normalize_attachments(body.attachments),
+            "existing_files": body.existing_files or {},
+            "attempt": 0,
+            "cancel_event": cancel_event,
         }
-        if request.approved_plan and request.approved_api_spec:
-            initial_state["plan"] = request.approved_plan
-            initial_state["api_spec"] = request.approved_api_spec
-            if request.approved_demo_spec:
-                initial_state["demo_spec"] = request.approved_demo_spec
+        if body.approved_plan and body.approved_api_spec:
+            initial_state["plan"] = body.approved_plan
+            initial_state["api_spec"] = body.approved_api_spec
+            if body.approved_demo_spec:
+                initial_state["demo_spec"] = body.approved_demo_spec
 
-        result = graph.invoke(initial_state)
+        result = await asyncio.wait_for(
+            asyncio.to_thread(graph.invoke, initial_state),
+            timeout=total_timeout,
+        )
+
+        raw_errors = result.get("errors")
+        errors_list: list[Any] = []
+        if isinstance(raw_errors, list):
+            errors_list = raw_errors
+        elif isinstance(raw_errors, str) and raw_errors.strip():
+            errors_list = [
+                {
+                    "file": "general",
+                    "line": 1,
+                    "rule": "general",
+                    "message": raw_errors.strip(),
+                }
+            ]
+
+        has_remaining_errors = bool(errors_list)
 
         return {
-            "status": "success",
-            "message": "Workflow completed",
+            "status": "partial" if has_remaining_errors else "success",
+            "message": (
+                "Workflow completed with non-fatal issues"
+                if has_remaining_errors
+                else "Workflow completed"
+            ),
             "plan": result.get("plan"),
             "code": result.get("code"),
             "files": result.get("files", {}),
@@ -159,16 +302,46 @@ def generate_app(request: PromptRequest):
             "demo_spec": result.get("demo_spec", {}),
             "execution_result": result.get("execution_result"),
             "backend_test_results": result.get("backend_test_results"),
-            "errors": result.get("errors"),
-            "iteration": result.get("iteration", 1),
+            "errors": errors_list,
+            "attempt": result.get("attempt", 1),
         }
+    except TimeoutError as te:
+        cancel_event.set()
+        req_id = str(uuid.uuid4())
+        logger.error(f"[Request ID {req_id}] Generation timed out: {te}")
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail={
+                "message": (
+                    f"Generation timed out after {int(attempt_timeout)} seconds per-attempt budget. "
+                    "Please try a more specific prompt or retry."
+                ),
+                "request_id": req_id,
+            },
+        )
+    except ValueError as ve:
+        cancel_event.set()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except HTTPException:
+        cancel_event.set()
+        raise
     except Exception as e:
-        import traceback
+        cancel_event.set()
+        req_id = str(uuid.uuid4())
+        logger.error(
+            f"[Request ID {req_id}] Unhandled error during application generation: {e}",
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "message": "An internal server error occurred while processing your generation request.",
+                "request_id": req_id,
+            },
+        )
 
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
 
+if __name__ == "__main__":
+    import uvicorn
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy"}
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

@@ -4,7 +4,9 @@
 *.env
 !.env.example
 !**/.env.example
+!.env.*.example
 .venv/
+.venv
 env/
 venv/
 ENV/
@@ -37,10 +39,18 @@ build/
 dist/
 *.tsbuildinfo
 
-# Database
+# Database & Vectors
 chroma_db/
 **/chroma_db/
+backend/chroma_db/
 *.sqlite3
+
+# External Upstream Documentation
+knowledge_base/react.dev/
+
+# Export Bundles
+*.zip
+*.tar.gz
 
 # OS
 .DS_Store

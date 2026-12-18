@@ -14,7 +14,10 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Agentic IDE | Full-Stack AI Web App Studio",
-  description: "Autonomous Multi-Agent React + Express.js Full-Stack Web Application Generator",
+  description: "Autonomous full-stack web application development studio powered by multi-agent LangGraph, Sandpack live preview, and Node.js Express REST APIs.",
+  icons: {
+    icon: "/favicon.ico",
+  },
 };
 
 export default function RootLayout({
