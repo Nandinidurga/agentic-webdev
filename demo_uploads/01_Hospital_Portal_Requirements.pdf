@@ -1,0 +1,56 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 6 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 1126 >>
+stream
+BT
+/F2 15 Tf
+50 755 Td
+(1. MediPulse Hospital Clinic Portal - Functional Spec) Tj
+0 -28 Td /F1 10 Tf
+(Project Name: MediPulse Clinic & Patient Portal) Tj 0 -15 Td
+(Target Application Type: Full-Stack React + Node.js Express SaaS) Tj 0 -15 Td
+() Tj 0 -15 Td
+(Core Navigation Views:) Tj 0 -15 Td
+(1. Overview Dashboard: KPI cards for Total Patients, Today Appointments,) Tj 0 -15 Td
+(   Available Doctors, and Monthly Revenue plus 7-day visit bar chart.) Tj 0 -15 Td
+(2. Patient Records: Searchable directory with blood group, age, triage) Tj 0 -15 Td
+(   status \(Stable, Observation, Critical\), and quick Add/Edit modal.) Tj 0 -15 Td
+(3. Doctor Schedules: Department filter \(Cardiology, Pediatrics, Ortho\),) Tj 0 -15 Td
+(   shift timings, on-duty toggle, and consultation fee display.) Tj 0 -15 Td
+(4. Appointment Booking: Create appointments linking a patient + doctor,) Tj 0 -15 Td
+(   update appointment status \(Scheduled, Checked-In, Completed, Cancelled\).) Tj 0 -15 Td
+(5. Billing & Invoices: Track consultation fee, insurance coverage,) Tj 0 -15 Td
+(   and payment status \(Paid, Pending, Overdue\).) Tj 0 -15 Td
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000123 00000 n 
+0000000193 00000 n 
+0000000268 00000 n 
+0000001446 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1582
+%%EOF

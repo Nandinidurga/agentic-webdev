@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useSyncExternalStore } from "react";
 import { 
   SandpackProvider, 
   SandpackLayout, 
@@ -27,7 +27,12 @@ import {
   Eye,
   Columns2,
   PanelRightClose,
-  PanelRightOpen
+  PanelRightOpen,
+  Sun,
+  Moon,
+  Paperclip,
+  X,
+  FileText
 } from "lucide-react";
 import { buildZipBlob } from "../lib/zipExporter";
 import DemoPreview, { DemoSpec } from "../components/DemoPreview";
@@ -38,6 +43,15 @@ interface ApiEndpoint {
   description: string;
   sampleRequest?: any;
   sampleResponse?: any;
+}
+
+interface AttachedFile {
+  id: string;
+  name: string;
+  size: number;
+  mime_type: string;
+  content: string;
+  is_base64: boolean;
 }
 
 // Polyfill window.crypto.subtle.digest for non-localhost/HTTP contexts (e.g. LAN IP 100.126.227.102)
@@ -106,13 +120,42 @@ if (typeof window !== "undefined") {
   }
 }
 
+const subscribeThemeStore = (onStoreChange: () => void) => {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onStoreChange();
+  window.addEventListener("storage", handler);
+  window.addEventListener("agentic-ide-theme-change", handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener("agentic-ide-theme-change", handler);
+  };
+};
+
+const getThemeSnapshot = (): "dark" | "light" => {
+  try {
+    const saved = window.localStorage.getItem("agentic_ide_theme");
+    return saved === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+};
+
+const getServerThemeSnapshot = (): "dark" | "light" => "dark";
+
 export default function Home() {
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [statusStep, setStatusStep] = useState<string>("");
-  const [messages, setMessages] = useState<{ role: string; text: string; details?: any }[]>([]);
+  const [messages, setMessages] = useState<{ role: string; text: string; attachments?: string[]; details?: any }[]>([]);
   const [files, setFiles] = useState<Record<string, string> | null>(null);
   const [rawFiles, setRawFiles] = useState<Record<string, string> | null>(null);
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState<boolean>(false);
+  const uiTheme = useSyncExternalStore(
+    subscribeThemeStore,
+    getThemeSnapshot,
+    getServerThemeSnapshot
+  );
   const [demoPreview, setDemoPreview] = useState<{
     prompt: string;
     plan: string;
@@ -120,8 +163,77 @@ export default function Home() {
     demo_spec: DemoSpec;
     demo_image: string;
     demo_images: Record<string, string>;
+    attachments?: AttachedFile[];
   } | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isLight = uiTheme === "light";
+
+  const toggleUiTheme = () => {
+    const next = uiTheme === "dark" ? "light" : "dark";
+    try {
+      window.localStorage.setItem("agentic_ide_theme", next);
+      window.dispatchEvent(new Event("agentic-ide-theme-change"));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+
+    const readOne = (file: File): Promise<AttachedFile> =>
+      new Promise((resolve) => {
+        const isBinary =
+          file.type.startsWith("image/") ||
+          file.type === "application/pdf" ||
+          file.name.toLowerCase().endsWith(".pdf");
+
+        const reader = new FileReader();
+        reader.onload = () => {
+          resolve({
+            id: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            size: file.size,
+            mime_type: file.type || (isBinary ? "application/octet-stream" : "text/plain"),
+            content: typeof reader.result === "string" ? reader.result : "",
+            is_base64: isBinary,
+          });
+        };
+        reader.onerror = () => {
+          resolve({
+            id: `${file.name}-${Date.now()}`,
+            name: file.name,
+            size: file.size,
+            mime_type: "text/plain",
+            content: `[Could not read file ${file.name}]`,
+            is_base64: false,
+          });
+        };
+
+        if (isBinary) {
+          reader.readAsDataURL(file);
+        } else {
+          reader.readAsText(file);
+        }
+      });
+
+    const newlyRead = await Promise.all(Array.from(fileList).slice(0, 10).map(readOne));
+    setAttachments((prev) => [...prev, ...newlyRead].slice(0, 10));
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  };
   const [refineMode, setRefineMode] = useState<boolean>(true);
   const [previewLayout, setPreviewLayout] = useState<"preview" | "split" | "code">("preview");
   const [showChat, setShowChat] = useState<boolean>(true);
@@ -179,6 +291,8 @@ export default function Home() {
 
   const runFullGeneration = async (payload: {
     prompt: string;
+    ui_theme?: "dark" | "light";
+    attachments?: AttachedFile[];
     existing_files?: Record<string, string>;
     approved_plan?: string;
     approved_api_spec?: ApiEndpoint[];
@@ -191,7 +305,16 @@ export default function Home() {
     const stepTimer2 = setTimeout(() => setStatusStep("Running Node syntax check & self-healing verification..."), 12000);
 
     try {
-      const data = await callBackendEndpoints("/generate", payload);
+      const data = await callBackendEndpoints("/generate", {
+        ...payload,
+        ui_theme: payload.ui_theme || uiTheme,
+        attachments: payload.attachments?.map(({ name, mime_type, content, is_base64 }) => ({
+          name,
+          mime_type,
+          content,
+          is_base64,
+        })),
+      });
 
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
@@ -293,26 +416,27 @@ export default function Home() {
                 if (lowerKey.endsWith('script.js') || lowerKey.endsWith('main.js') || lowerKey.endsWith('index.js')) safeKey = '/index.js';
                 if (lowerKey.endsWith('style.css') || lowerKey.endsWith('styles.css')) safeKey = '/styles.css';
             } else {
-                // Ensure main React component is /App.js
-                if (lowerKey.endsWith('app.jsx') || lowerKey.endsWith('app.js') || lowerKey.endsWith('app.tsx')) {
+                // Ensure ONLY root App entry maps to /App.js (never clobber /components/*App.js)
+                if (['/app.js', '/app.jsx', '/app.tsx', '/src/app.js', '/src/app.jsx', '/src/app.tsx'].includes(lowerKey)) {
                     safeKey = '/App.js';
                 }
                 
-                // Ensure styles are in /styles.css
-                if (lowerKey.endsWith('index.css') || lowerKey.endsWith('styles.css') || lowerKey.endsWith('globals.css')) {
+                // Ensure root stylesheet maps to /styles.css
+                if (['/styles.css', '/index.css', '/globals.css', '/src/styles.css', '/src/index.css', '/src/globals.css'].includes(lowerKey)) {
                     safeKey = '/styles.css';
                 }
             }
 
             let fileContent = typeof value === 'string' ? value : String(value);
 
-            // Auto-detect imports for external packages
+            // Auto-detect imports for external browser-safe packages (supports multi-line imports)
             if (safeKey.endsWith('.js') || safeKey.endsWith('.jsx') || safeKey.endsWith('.tsx') || safeKey.endsWith('.ts')) {
-                const importRegex = /import\s+(?:.*from\s+)?['"]([^'".\\]+)['"]/g;
+                const blockedNodePkgs = new Set(['react', 'react-dom', 'react-scripts', 'tailwindcss', 'express', 'cors', 'fs', 'path', 'http', 'https', 'crypto', 'os', 'stream', 'url', 'util']);
+                const importRegex = /import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'".\\][^'"]*)['"]/g;
                 let match;
                 while ((match = importRegex.exec(fileContent)) !== null) {
-                    const pkgName = match[1];
-                    if (!pkgName.startsWith('.') && !pkgName.startsWith('/') && !pkgName.startsWith('react/') && pkgName !== 'react' && pkgName !== 'react-dom') {
+                    const pkgName = match[1].trim();
+                    if (pkgName && !pkgName.startsWith('.') && !pkgName.startsWith('/') && !pkgName.startsWith('node:') && !pkgName.startsWith('react/')) {
                          let basePkg = pkgName;
                          if (pkgName.startsWith('@')) {
                              const parts = pkgName.split('/');
@@ -322,7 +446,9 @@ export default function Home() {
                          } else {
                              basePkg = pkgName.split('/')[0];
                          }
-                         parsedDependencies[basePkg] = "latest";
+                         if (!blockedNodePkgs.has(basePkg.toLowerCase())) {
+                             parsedDependencies[basePkg] = "latest";
+                         }
                     }
                 }
 
@@ -331,10 +457,10 @@ export default function Home() {
                 fileContent = fileContent.replace(/useState\s*\(\s*\)/g, "useState([])");
                 fileContent = fileContent.replace(/useState\s*\(\s*undefined\s*\)/g, "useState([])");
 
-                // 2. Defensive array-only methods (excludes .slice to preserve String.prototype.slice)
-                const arrayMethodsRegex = /(?<![\)\w\?\]])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)\.(map|filter|reduce|forEach|some|every)\(/g;
+                // 2. Defensive array-only methods (excludes .slice and excludes `.` in lookbehind so `res?.data.map(` is never corrupted)
+                const arrayMethodsRegex = /(?<![\)\w\?\]\.])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)\.(map|filter|reduce|forEach|some|every)\(/g;
                 fileContent = fileContent.replace(arrayMethodsRegex, (m, varChain, method) => {
-                    if (['Array', 'React', 'Promise', 'Object', 'JSON', 'Math'].includes(varChain.split('.')[0])) return m;
+                    if (['Array', 'React', 'Promise', 'Object', 'JSON', 'Math', 'console'].includes(varChain.split('.')[0])) return m;
                     return `(${varChain} || []).${method}(`;
                 });
 
@@ -395,10 +521,57 @@ export default function Home() {
       body { font-family: 'Inter', system-ui, -apple-system, sans-serif; margin: 0; }
     </style>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased">
+  <body class="${isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"} antialiased">
     <div id="root"></div>
   </body>
 </html>`;
+        }
+
+        // Inject protective React ErrorBoundary entry (/index.js) so component runtime issues are recoverable
+        if (!isVanilla && !formattedFiles['/index.js'] && formattedFiles['/App.js']) {
+            formattedFiles['/index.js'] = `import React, { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "./styles.css";
+import App from "./App";
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || "Unexpected component rendering error." };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 ${isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"}">
+          <div className="max-w-md w-full rounded-2xl border p-6 shadow-lg ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800"}">
+            <h2 className="text-base font-bold mb-2">Preview Recovery Mode</h2>
+            <p className="text-xs opacity-80 mb-4">{this.state.message}</p>
+            <button
+              onClick={() => this.setState({ hasError: false, message: "" })}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+            >
+              Retry Render
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const root = createRoot(document.getElementById("root"));
+root.render(
+  <StrictMode>
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  </StrictMode>
+);
+`;
         }
 
         // Guarantee fallback mock API client if /App.js imports api but /services/api.js is missing
@@ -422,6 +595,11 @@ export default api;
             setRawFiles(prev => prev ? { ...prev, '/styles.css': formattedFiles['/styles.css'] } : prev);
         }
         setSandpackKey(prev => prev + 1);
+      } else {
+        setMessages(prev => [...prev, {
+          role: 'agent',
+          text: `Generation returned no renderable files.${data?.errors ? `\n\nValidation errors:\n${data.errors}` : ""}`
+        }]);
       }
     } catch (error: any) {
       clearTimeout(stepTimer1);
@@ -440,19 +618,32 @@ export default api;
 
   const handleGenerate = async (customPrompt?: string) => {
     if (loading) return;
-    const promptToUse = (customPrompt || prompt).trim() || presetPrompts[0];
+    const rawTyped = (customPrompt || prompt).trim();
+    const currentAttachments = !customPrompt ? attachments : [];
+    const promptToUse =
+      rawTyped ||
+      (currentAttachments.length > 0
+        ? `Build a complete full-stack web application based on the attached file(s): ${currentAttachments.map((a) => a.name).join(", ")}`
+        : presetPrompts[0]);
     if (!promptToUse) return;
 
     if (!customPrompt) {
       setPrompt("");
+      setAttachments([]);
     }
 
-    setMessages(prev => [...prev, { role: 'user', text: promptToUse }]);
+    setMessages(prev => [...prev, {
+      role: 'user',
+      text: promptToUse,
+      attachments: currentAttachments.map((a) => a.name),
+    }]);
 
     const shouldRefineExisting = Boolean(!customPrompt && refineMode && rawFiles && Object.keys(rawFiles).length > 0);
     if (shouldRefineExisting && rawFiles) {
       await runFullGeneration({
         prompt: promptToUse,
+        ui_theme: uiTheme,
+        attachments: currentAttachments,
         existing_files: rawFiles,
       });
       return;
@@ -462,12 +653,23 @@ export default api;
     const effectivePrompt = demoPreview && !customPrompt
       ? `Original request: ${demoPreview.prompt}\n\nRequested demo changes: ${promptToUse}`
       : promptToUse;
+    const combinedAttachments =
+      demoPreview && !customPrompt && demoPreview.attachments?.length
+        ? [...demoPreview.attachments, ...currentAttachments]
+        : currentAttachments;
 
     setLoading(true);
     setStatusStep("Generating demo UI picture & API blueprint...");
     try {
       const previewData = await callBackendEndpoints("/preview", {
         prompt: effectivePrompt,
+        ui_theme: uiTheme,
+        attachments: combinedAttachments.map(({ name, mime_type, content, is_base64 }) => ({
+          name,
+          mime_type,
+          content,
+          is_base64,
+        })),
       });
 
       setFiles(null);
@@ -484,6 +686,7 @@ export default api;
         },
         demo_image: previewData.demo_image || "",
         demo_images: previewData.demo_images || {},
+        attachments: combinedAttachments,
       });
       setPlan(previewData.plan || "");
       setApiSpec(previewData.api_spec || []);
@@ -515,6 +718,8 @@ export default api;
     }]);
     await runFullGeneration({
       prompt: demoPreview.prompt,
+      ui_theme: uiTheme,
+      attachments: demoPreview.attachments,
       approved_plan: demoPreview.plan,
       approved_api_spec: demoPreview.api_spec,
       approved_demo_spec: demoPreview.demo_spec,
@@ -641,36 +846,38 @@ export default api;
   };
 
   return (
-    <div className="flex h-screen bg-[#0d0f17] text-gray-200 font-sans overflow-hidden">
+    <div className={`flex h-screen font-sans overflow-hidden ${isLight ? "bg-slate-100 text-slate-900" : "bg-[#0d0f17] text-gray-200"}`}>
       
       {/* Main Workspace Area (Left + Center) */}
-      <div className="flex-1 flex flex-col min-w-0 bg-[#12141f]">
+      <div className={`flex-1 flex flex-col min-w-0 ${isLight ? "bg-slate-50" : "bg-[#12141f]"}`}>
         
         {/* Top Header / Navigation */}
-        <header className="h-14 border-b border-gray-800/80 bg-[#151824] px-4 flex items-center justify-between shrink-0 shadow-sm">
+        <header className={`h-14 border-b px-4 flex items-center justify-between shrink-0 shadow-sm ${isLight ? "border-slate-200 bg-white" : "border-gray-800/80 bg-[#151824]"}`}>
           <div className="flex items-center space-x-3">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
               <Zap className="w-4 h-4" />
             </div>
             <div>
               <div className="flex items-center space-x-2">
-                <span className="font-bold text-white tracking-wide text-sm">AGENTIC IDE</span>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 border border-blue-500/30">
+                <span className={`font-bold tracking-wide text-sm ${isLight ? "text-slate-900" : "text-white"}`}>AGENTIC IDE</span>
+                <span className={`text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded border ${isLight ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-blue-500/20 text-blue-400 border-blue-500/30"}`}>
                   Full-Stack
                 </span>
               </div>
-              <p className="text-[11px] text-gray-400">Autonomous React + Node.js Express Generator</p>
+              <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-gray-400"}`}>Autonomous React + Node.js Express Generator</p>
             </div>
           </div>
 
           {/* Center Tabs Switcher */}
           {files && (
-            <div className="flex items-center bg-[#0d0f17]/80 p-1 rounded-xl border border-gray-800">
+            <div className={`flex items-center p-1 rounded-xl border ${isLight ? "bg-slate-100 border-slate-200" : "bg-[#0d0f17]/80 border-gray-800"}`}>
               <button
                 onClick={() => setActiveTab("preview")}
                 className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   activeTab === "preview" 
                     ? "bg-blue-600 text-white shadow-sm" 
+                    : isLight
+                    ? "text-slate-600 hover:text-slate-900 hover:bg-white/70"
                     : "text-gray-400 hover:text-white hover:bg-gray-800/50"
                 }`}
               >
@@ -683,13 +890,15 @@ export default api;
                 className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   activeTab === "backend" 
                     ? "bg-blue-600 text-white shadow-sm" 
+                    : isLight
+                    ? "text-slate-600 hover:text-slate-900 hover:bg-white/70"
                     : "text-gray-400 hover:text-white hover:bg-gray-800/50"
                 }`}
               >
                 <Server className="w-3.5 h-3.5" />
                 <span>Backend & API Inspector</span>
                 {apiSpec.length > 0 && (
-                  <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-500/30 text-indigo-300 font-mono">
+                  <span className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono ${isLight ? "bg-indigo-100 text-indigo-700" : "bg-indigo-500/30 text-indigo-300"}`}>
                     {apiSpec.length}
                   </span>
                 )}
@@ -700,6 +909,8 @@ export default api;
                 className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   activeTab === "plan" 
                     ? "bg-blue-600 text-white shadow-sm" 
+                    : isLight
+                    ? "text-slate-600 hover:text-slate-900 hover:bg-white/70"
                     : "text-gray-400 hover:text-white hover:bg-gray-800/50"
                 }`}
               >
@@ -714,7 +925,7 @@ export default api;
             {files && (
               <button
                 onClick={downloadFullstackProject}
-                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-medium text-gray-200 border border-gray-700 transition shadow-sm"
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition shadow-sm ${isLight ? "bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-200" : "bg-gray-800 hover:bg-gray-700 text-gray-200 border-gray-700"}`}
                 title="Download full-stack files as ZIP bundle"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -722,8 +933,16 @@ export default api;
               </button>
             )}
             <button
+              onClick={toggleUiTheme}
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${isLight ? "bg-slate-100 hover:bg-slate-200 text-amber-600 border-slate-200" : "bg-gray-800/70 hover:bg-gray-700 text-amber-300 border-gray-700/80"}`}
+              title={isLight ? "Switch to Dark Mode" : "Switch to Light Mode"}
+            >
+              {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{isLight ? "Dark" : "Light"}</span>
+            </button>
+            <button
               onClick={() => setShowChat(prev => !prev)}
-              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-gray-800/70 hover:bg-gray-700 text-xs font-medium text-gray-300 border border-gray-700/80 transition"
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${isLight ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200" : "bg-gray-800/70 hover:bg-gray-700 text-gray-300 border-gray-700/80"}`}
               title={showChat ? "Hide AI Copilot sidebar for full-width preview" : "Show AI Copilot sidebar"}
             >
               {showChat ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
@@ -736,25 +955,25 @@ export default api;
           
           {/* STATE 1: Empty state (No code generated and no active demo preview) */}
           {!files && !demoPreview && (
-            <div className="flex-1 flex items-center justify-center relative overflow-hidden bg-gradient-to-br from-[#0c0e17] via-[#121420] to-[#151829] p-8">
+            <div className={`flex-1 flex items-center justify-center relative overflow-hidden p-8 ${isLight ? "bg-gradient-to-br from-slate-50 via-white to-blue-50/50" : "bg-gradient-to-br from-[#0c0e17] via-[#121420] to-[#151829]"}`}>
               <div className="max-w-xl w-full text-center space-y-6 relative z-10">
-                <div className="inline-flex p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 mb-2 shadow-inner">
+                <div className={`inline-flex p-3.5 rounded-2xl border mb-2 shadow-inner ${isLight ? "bg-blue-50 border-blue-200 text-blue-600" : "bg-blue-500/10 border-blue-500/20 text-blue-400"}`}>
                   <Cpu className="w-10 h-10 animate-pulse" />
                 </div>
                 
                 <div className="space-y-2">
-                  <h1 className="text-3xl font-extrabold text-white tracking-tight">
+                  <h1 className={`text-3xl font-extrabold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
                     Full-Stack AI Application Developer
                   </h1>
-                  <p className="text-gray-400 text-sm leading-relaxed max-w-md mx-auto">
-                    Type a prompt to autonomously engineer both a <span className="text-blue-400 font-semibold">React Frontend</span> and a complete <span className="text-indigo-400 font-semibold">Express REST Backend</span> with real-time preview and API testing.
+                  <p className={`text-sm leading-relaxed max-w-md mx-auto ${isLight ? "text-slate-600" : "text-gray-400"}`}>
+                    Type a prompt or attach files to engineer both a <span className={`font-semibold ${isLight ? "text-blue-600" : "text-blue-400"}`}>React Frontend</span> and a complete <span className={`font-semibold ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>Express REST Backend</span> with real-time preview.
                   </p>
                 </div>
 
                 {/* Preset Suggestions */}
                 <div className="pt-2 text-left">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2.5 flex items-center space-x-1.5">
-                    <Sparkles className="w-3 h-3 text-blue-400" />
+                  <div className={`text-xs font-semibold uppercase tracking-wider mb-2.5 flex items-center space-x-1.5 ${isLight ? "text-slate-500" : "text-gray-500"}`}>
+                    <Sparkles className={`w-3 h-3 ${isLight ? "text-blue-600" : "text-blue-400"}`} />
                     <span>Try an example prompt:</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -762,10 +981,10 @@ export default api;
                       <button
                         key={idx}
                         onClick={() => handleGenerate(preset)}
-                        className="text-left p-3 rounded-xl bg-gray-800/40 hover:bg-gray-800/80 border border-gray-800 hover:border-blue-500/40 text-xs text-gray-300 hover:text-white transition-all duration-200 group flex items-start justify-between"
+                        className={`text-left p-3 rounded-xl border text-xs transition-all duration-200 group flex items-start justify-between ${isLight ? "bg-white hover:bg-blue-50/50 border-slate-200 hover:border-blue-400 text-slate-700 hover:text-slate-900 shadow-sm" : "bg-gray-800/40 hover:bg-gray-800/80 border-gray-800 hover:border-blue-500/40 text-gray-300 hover:text-white"}`}
                       >
                         <span className="line-clamp-2">{preset}</span>
-                        <ChevronRight className="w-3.5 h-3.5 text-gray-500 group-hover:text-blue-400 shrink-0 ml-1 mt-0.5" />
+                        <ChevronRight className={`w-3.5 h-3.5 shrink-0 ml-1 mt-0.5 ${isLight ? "text-slate-400 group-hover:text-blue-600" : "text-gray-500 group-hover:text-blue-400"}`} />
                       </button>
                     ))}
                   </div>
@@ -781,6 +1000,7 @@ export default api;
               demoImage={demoPreview.demo_image}
               demoImages={demoPreview.demo_images}
               apiSpec={demoPreview.api_spec}
+              uiTheme={uiTheme}
               loading={loading}
               onAccept={handleAcceptDemo}
               onCancel={handleCancelDemo}
@@ -796,17 +1016,17 @@ export default api;
           {files && activeTab === "preview" && (
             <div className="flex-1 flex flex-col h-full w-full min-h-0">
               {/* Preview Layout Toolbar */}
-              <div className="h-9 bg-[#181b28] border-b border-gray-800 px-3 flex items-center justify-between text-[11px] text-gray-400 shrink-0">
+              <div className={`h-9 border-b px-3 flex items-center justify-between text-[11px] shrink-0 ${isLight ? "bg-slate-100 border-slate-200 text-slate-600" : "bg-[#181b28] border-gray-800 text-gray-400"}`}>
                 <div className="flex items-center space-x-2">
                   <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                  <span className="font-medium text-gray-300">Interactive React + Tailwind Sandbox</span>
+                  <span className={`font-medium ${isLight ? "text-slate-700" : "text-gray-300"}`}>Interactive React + Tailwind Sandbox</span>
                 </div>
 
-                <div className="flex items-center bg-[#0e1017] p-0.5 rounded-lg border border-gray-800">
+                <div className={`flex items-center p-0.5 rounded-lg border ${isLight ? "bg-white border-slate-200" : "bg-[#0e1017] border-gray-800"}`}>
                   <button
                     onClick={() => setPreviewLayout("preview")}
                     className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
-                      previewLayout === "preview" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                      previewLayout === "preview" ? "bg-blue-600 text-white" : isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-white"
                     }`}
                   >
                     <Eye className="w-3 h-3" />
@@ -815,7 +1035,7 @@ export default api;
                   <button
                     onClick={() => setPreviewLayout("split")}
                     className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
-                      previewLayout === "split" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                      previewLayout === "split" ? "bg-blue-600 text-white" : isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-white"
                     }`}
                   >
                     <Columns2 className="w-3 h-3" />
@@ -824,7 +1044,7 @@ export default api;
                   <button
                     onClick={() => setPreviewLayout("code")}
                     className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition ${
-                      previewLayout === "code" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"
+                      previewLayout === "code" ? "bg-blue-600 text-white" : isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-white"
                     }`}
                   >
                     <Code2 className="w-3 h-3" />
@@ -835,9 +1055,9 @@ export default api;
 
               <div className="flex-1 min-h-0 w-full">
                 <SandpackProvider
-                  key={sandpackKey}
+                  key={`${sandpackKey}-${uiTheme}`}
                   template={template}
-                  theme="dark"
+                  theme={uiTheme}
                   files={files}
                   customSetup={{
                     dependencies
@@ -845,7 +1065,7 @@ export default api;
                 >
                   <SandpackLayout style={{ display: 'flex', height: '100%', width: '100%', borderRadius: 0, border: 'none' }}>
                     {previewLayout !== "preview" && (
-                      <div style={{ display: 'flex', flex: previewLayout === "code" ? 1 : 0.85, minWidth: '320px', height: '100%', borderRight: previewLayout === "split" ? '1px solid #232738' : 'none' }}>
+                      <div style={{ display: 'flex', flex: previewLayout === "code" ? 1 : 0.85, minWidth: '320px', height: '100%', borderRight: previewLayout === "split" ? (isLight ? '1px solid #e2e8f0' : '1px solid #232738') : 'none' }}>
                         <SandpackFileExplorer style={{ width: '26%', minWidth: '150px', height: '100%' }} />
                         <SandpackCodeEditor style={{ flex: 1, height: '100%' }} showLineNumbers showTabs closableTabs />
                       </div>
@@ -863,30 +1083,30 @@ export default api;
 
           {/* STATE 3: Tab 2 - Backend & API Inspector */}
           {files && activeTab === "backend" && (
-            <div className="flex-1 flex flex-col h-full bg-[#0f111a] overflow-hidden">
+            <div className={`flex-1 flex flex-col h-full overflow-hidden ${isLight ? "bg-slate-50" : "bg-[#0f111a]"}`}>
               {/* Backend Sub-Header Bar */}
-              <div className="h-12 border-b border-gray-800/80 bg-[#161826] px-5 flex items-center justify-between shrink-0">
+              <div className={`h-12 border-b px-5 flex items-center justify-between shrink-0 ${isLight ? "border-slate-200 bg-white" : "border-gray-800/80 bg-[#161826]"}`}>
                 <div className="flex items-center space-x-3">
                   <span className="flex h-2.5 w-2.5 relative">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
                   </span>
                   <div className="text-xs">
-                    <span className="font-semibold text-white">Express.js Backend Server</span>
-                    <span className="text-gray-400 ml-2">Port: 5000</span>
+                    <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>Express.js Backend Server</span>
+                    <span className={`ml-2 ${isLight ? "text-slate-500" : "text-gray-400"}`}>Port: 5000</span>
                   </div>
                 </div>
 
                 <div className="flex items-center space-x-3">
-                  <div className="flex items-center bg-[#0e1017] px-2.5 py-1 rounded-md border border-gray-800 text-[11px] font-mono text-gray-300">
-                    <Terminal className="w-3 h-3 mr-1.5 text-blue-400" />
+                  <div className={`flex items-center px-2.5 py-1 rounded-md border text-[11px] font-mono ${isLight ? "bg-slate-100 border-slate-200 text-slate-700" : "bg-[#0e1017] border-gray-800 text-gray-300"}`}>
+                    <Terminal className="w-3 h-3 mr-1.5 text-blue-500" />
                     <span>node server.js</span>
                   </div>
                   <button
                     onClick={copyServerCode}
-                    className="flex items-center space-x-1 px-2.5 py-1 rounded-md bg-gray-800 hover:bg-gray-700 text-xs text-gray-200 border border-gray-700 transition"
+                    className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-xs border transition ${isLight ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200" : "bg-gray-800 hover:bg-gray-700 text-gray-200 border-gray-700"}`}
                   >
-                    {copiedServerCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    {copiedServerCode ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                     <span>{copiedServerCode ? "Copied" : "Copy Server Code"}</span>
                   </button>
                 </div>
@@ -896,25 +1116,25 @@ export default api;
               <div className="flex-1 flex overflow-hidden">
                 
                 {/* Left: Endpoints List */}
-                <div className="w-80 border-r border-gray-800/80 bg-[#131522] flex flex-col shrink-0">
-                  <div className="p-3 border-b border-gray-800/60 font-semibold text-xs text-gray-400 uppercase tracking-wider flex items-center justify-between">
+                <div className={`w-80 border-r flex flex-col shrink-0 ${isLight ? "border-slate-200 bg-white" : "border-gray-800/80 bg-[#131522]"}`}>
+                  <div className={`p-3 border-b font-semibold text-xs uppercase tracking-wider flex items-center justify-between ${isLight ? "border-slate-200 text-slate-500" : "border-gray-800/60 text-gray-400"}`}>
                     <span>Configured Endpoints ({apiSpec.length})</span>
                   </div>
 
                   <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
                     {apiSpec.length === 0 ? (
-                      <div className="p-4 text-xs text-gray-500 text-center">
+                      <div className={`p-4 text-xs text-center ${isLight ? "text-slate-500" : "text-gray-500"}`}>
                         No structured endpoints parsed. Check `/server.js` directly.
                       </div>
                     ) : (
                       apiSpec.map((ep, idx) => {
                         const isSelected = selectedEndpoint?.path === ep.path && selectedEndpoint?.method === ep.method;
                         const methodColors: Record<string, string> = {
-                          GET: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-                          POST: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
-                          PUT: "bg-amber-500/20 text-amber-400 border-amber-500/30",
-                          PATCH: "bg-amber-500/20 text-amber-400 border-amber-500/30",
-                          DELETE: "bg-rose-500/20 text-rose-400 border-rose-500/30",
+                          GET: "bg-blue-500/20 text-blue-500 border-blue-500/30",
+                          POST: "bg-emerald-500/20 text-emerald-500 border-emerald-500/30",
+                          PUT: "bg-amber-500/20 text-amber-500 border-amber-500/30",
+                          PATCH: "bg-amber-500/20 text-amber-500 border-amber-500/30",
+                          DELETE: "bg-rose-500/20 text-rose-500 border-rose-500/30",
                         };
 
                         return (
@@ -926,7 +1146,11 @@ export default api;
                             }}
                             className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
                               isSelected
-                                ? "bg-blue-600/10 border-blue-500/50 text-white shadow-sm"
+                                ? isLight
+                                  ? "bg-blue-50 border-blue-300 text-slate-900 shadow-sm"
+                                  : "bg-blue-600/10 border-blue-500/50 text-white shadow-sm"
+                                : isLight
+                                ? "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700"
                                 : "bg-gray-800/30 hover:bg-gray-800/70 border-gray-800/60 text-gray-300"
                             }`}
                           >
@@ -934,11 +1158,11 @@ export default api;
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${methodColors[ep.method] || "bg-gray-700 text-gray-300"}`}>
                                 {ep.method}
                               </span>
-                              <span className="font-mono text-xs font-semibold truncate text-gray-100">
+                              <span className={`font-mono text-xs font-semibold truncate ${isLight ? "text-slate-900" : "text-gray-100"}`}>
                                 {ep.path}
                               </span>
                             </div>
-                            <p className="text-[11px] text-gray-400 line-clamp-1">
+                            <p className={`text-[11px] line-clamp-1 ${isLight ? "text-slate-500" : "text-gray-400"}`}>
                               {ep.description}
                             </p>
                           </div>
@@ -949,17 +1173,17 @@ export default api;
                 </div>
 
                 {/* Right: Endpoint Test Console & Server Code Preview */}
-                <div className="flex-1 flex flex-col overflow-y-auto p-5 bg-[#0f111a] space-y-5">
+                <div className={`flex-1 flex flex-col overflow-y-auto p-5 space-y-5 ${isLight ? "bg-slate-50" : "bg-[#0f111a]"}`}>
                   {selectedEndpoint ? (
                     <div className="space-y-4">
                       {/* Endpoint Header Card */}
-                      <div className="p-4 rounded-xl bg-[#171a29] border border-gray-800 shadow-md">
+                      <div className={`p-4 rounded-xl border shadow-sm ${isLight ? "bg-white border-slate-200" : "bg-[#171a29] border-gray-800 shadow-md"}`}>
                         <div className="flex items-center justify-between mb-3">
                           <div className="flex items-center space-x-3">
-                            <span className="px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
+                            <span className="px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-blue-500/20 text-blue-500 border border-blue-500/30">
                               {selectedEndpoint.method}
                             </span>
-                            <span className="font-mono text-sm font-semibold text-white">
+                            <span className={`font-mono text-sm font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>
                               http://localhost:5000{selectedEndpoint.path}
                             </span>
                           </div>
@@ -974,18 +1198,18 @@ export default api;
                           </button>
                         </div>
 
-                        <p className="text-xs text-gray-400">
+                        <p className={`text-xs ${isLight ? "text-slate-600" : "text-gray-400"}`}>
                           {selectedEndpoint.description}
                         </p>
                       </div>
 
-                      {/* Request Payload Card (if applicable) */}
+                      {/* Request Payload Card */}
                       {selectedEndpoint.sampleRequest && (
-                        <div className="rounded-xl border border-gray-800 bg-[#141624] overflow-hidden">
-                          <div className="px-3.5 py-2 bg-[#181b2d] border-b border-gray-800 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                        <div className={`rounded-xl border overflow-hidden ${isLight ? "border-slate-200 bg-white" : "border-gray-800 bg-[#141624]"}`}>
+                          <div className={`px-3.5 py-2 border-b text-[11px] font-semibold uppercase tracking-wider ${isLight ? "bg-slate-100 border-slate-200 text-slate-600" : "bg-[#181b2d] border-gray-800 text-gray-400"}`}>
                             Sample Request Body (JSON)
                           </div>
-                          <pre className="p-3.5 text-xs font-mono text-emerald-300 bg-[#0f111c] overflow-x-auto">
+                          <pre className={`p-3.5 text-xs font-mono overflow-x-auto ${isLight ? "text-emerald-700 bg-slate-50" : "text-emerald-300 bg-[#0f111c]"}`}>
                             {JSON.stringify(selectedEndpoint.sampleRequest, null, 2)}
                           </pre>
                         </div>
@@ -993,50 +1217,50 @@ export default api;
 
                       {/* Live Test Results Card */}
                       {testResult && (
-                        <div className="rounded-xl border border-gray-800 bg-[#141624] overflow-hidden shadow-lg animate-in fade-in duration-200">
-                          <div className="px-3.5 py-2 bg-[#181b2d] border-b border-gray-800 flex items-center justify-between text-xs">
+                        <div className={`rounded-xl border overflow-hidden shadow-lg ${isLight ? "border-slate-200 bg-white" : "border-gray-800 bg-[#141624]"}`}>
+                          <div className={`px-3.5 py-2 border-b flex items-center justify-between text-xs ${isLight ? "bg-slate-100 border-slate-200" : "bg-[#181b2d] border-gray-800"}`}>
                             <div className="flex items-center space-x-3">
-                              <span className="font-semibold text-white">Response Payload</span>
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">
+                              <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>Response Payload</span>
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-500 border border-emerald-500/30 font-mono">
                                 {testResult.status} OK
                               </span>
-                              <span className="text-gray-400 text-[11px] font-mono">
+                              <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-gray-400"}`}>
                                 {testResult.duration}ms
                               </span>
                             </div>
-                            <span className="text-[11px] text-indigo-400 font-mono">
+                            <span className={`text-[11px] font-mono ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>
                               {testResult.source}
                             </span>
                           </div>
-                          <pre className="p-4 text-xs font-mono text-blue-300 bg-[#0d0f17] overflow-x-auto max-h-72">
+                          <pre className={`p-4 text-xs font-mono overflow-x-auto max-h-72 ${isLight ? "text-blue-700 bg-slate-50" : "text-blue-300 bg-[#0d0f17]"}`}>
                             {JSON.stringify(testResult.data, null, 2)}
                           </pre>
                         </div>
                       )}
 
                       {/* Full Server Code Viewer */}
-                      <div className="rounded-xl border border-gray-800 bg-[#141624] overflow-hidden shadow-md">
-                        <div className="px-3.5 py-2.5 bg-[#181b2d] border-b border-gray-800 flex items-center justify-between text-xs">
-                          <div className="flex items-center space-x-2 text-gray-300 font-semibold">
-                            <FileCode className="w-4 h-4 text-blue-400" />
+                      <div className={`rounded-xl border overflow-hidden shadow-md ${isLight ? "border-slate-200 bg-white" : "border-gray-800 bg-[#141624]"}`}>
+                        <div className={`px-3.5 py-2.5 border-b flex items-center justify-between text-xs ${isLight ? "bg-slate-100 border-slate-200" : "bg-[#181b2d] border-gray-800"}`}>
+                          <div className={`flex items-center space-x-2 font-semibold ${isLight ? "text-slate-700" : "text-gray-300"}`}>
+                            <FileCode className="w-4 h-4 text-blue-500" />
                             <span>/server.js (Node.js Express Source)</span>
                           </div>
                           <button
                             onClick={copyServerCode}
-                            className="text-[11px] text-gray-400 hover:text-white flex items-center space-x-1"
+                            className={`text-[11px] flex items-center space-x-1 ${isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-white"}`}
                           >
                             <Copy className="w-3 h-3" />
                             <span>Copy Code</span>
                           </button>
                         </div>
-                        <pre className="p-4 text-xs font-mono text-gray-300 bg-[#0c0e17] overflow-x-auto max-h-96 leading-relaxed">
+                        <pre className={`p-4 text-xs font-mono overflow-x-auto max-h-96 leading-relaxed ${isLight ? "text-slate-800 bg-slate-50" : "text-gray-300 bg-[#0c0e17]"}`}>
                           {getServerCode()}
                         </pre>
                       </div>
 
                     </div>
                   ) : (
-                    <div className="text-center py-12 text-gray-500 text-xs">
+                    <div className={`text-center py-12 text-xs ${isLight ? "text-slate-500" : "text-gray-500"}`}>
                       Select an API endpoint from the left to inspect and test.
                     </div>
                   )}
@@ -1048,21 +1272,21 @@ export default api;
 
           {/* STATE 4: Tab 3 - Architecture & Contract View */}
           {files && activeTab === "plan" && (
-            <div className="flex-1 overflow-y-auto p-6 bg-[#0f111a]">
+            <div className={`flex-1 overflow-y-auto p-6 ${isLight ? "bg-slate-50" : "bg-[#0f111a]"}`}>
               <div className="max-w-3xl mx-auto space-y-6">
-                <div className="p-4 rounded-xl bg-gradient-to-r from-blue-900/20 to-indigo-900/20 border border-blue-500/20 flex items-center justify-between">
+                <div className={`p-4 rounded-xl border flex items-center justify-between ${isLight ? "bg-blue-50 border-blue-200" : "bg-gradient-to-r from-blue-900/20 to-indigo-900/20 border-blue-500/20"}`}>
                   <div>
-                    <h2 className="text-base font-bold text-white">Full-Stack Architecture Specification</h2>
-                    <p className="text-xs text-gray-400">Generated by Orchestrator Agent with RAG technical context</p>
+                    <h2 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Full-Stack Architecture Specification</h2>
+                    <p className={`text-xs ${isLight ? "text-slate-600" : "text-gray-400"}`}>Generated by Orchestrator Agent with RAG technical context</p>
                   </div>
-                  <div className="flex items-center space-x-2 text-xs font-mono text-blue-400 bg-blue-500/10 px-3 py-1.5 rounded-lg border border-blue-500/30">
+                  <div className={`flex items-center space-x-2 text-xs font-mono px-3 py-1.5 rounded-lg border ${isLight ? "text-blue-700 bg-white border-blue-200" : "text-blue-400 bg-blue-500/10 border-blue-500/30"}`}>
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Contract Active</span>
                   </div>
                 </div>
 
-                <div className="p-6 rounded-xl bg-[#151824] border border-gray-800 prose prose-invert max-w-none text-xs leading-relaxed">
-                  <div className="whitespace-pre-wrap font-sans text-gray-300">
+                <div className={`p-6 rounded-xl border max-w-none text-xs leading-relaxed ${isLight ? "bg-white border-slate-200 shadow-sm" : "bg-[#151824] border-gray-800"}`}>
+                  <div className={`whitespace-pre-wrap font-sans ${isLight ? "text-slate-700" : "text-gray-300"}`}>
                     {plan || "No architectural plan details recorded."}
                   </div>
                 </div>
@@ -1075,13 +1299,13 @@ export default api;
 
       {/* Right Sidebar: AI Developer Chat & Prompts */}
       {showChat && (
-      <div className="w-96 flex flex-col border-l border-gray-800/80 bg-[#141624] shadow-2xl shrink-0 z-20">
+      <div className={`w-96 flex flex-col border-l shadow-2xl shrink-0 z-20 ${isLight ? "border-slate-200 bg-white" : "border-gray-800/80 bg-[#141624]"}`}>
         
         {/* Sidebar Header */}
-        <div className="p-4 border-b border-gray-800 bg-[#161928] flex items-center justify-between">
+        <div className={`p-4 border-b flex items-center justify-between ${isLight ? "border-slate-200 bg-slate-50" : "border-gray-800 bg-[#161928]"}`}>
           <div className="flex items-center space-x-2">
-            <Sparkles className="w-4 h-4 text-blue-400" />
-            <span className="font-bold text-white tracking-wider text-xs uppercase">AI FULL-STACK COPILOT</span>
+            <Sparkles className={`w-4 h-4 ${isLight ? "text-blue-600" : "text-blue-400"}`} />
+            <span className={`font-bold tracking-wider text-xs uppercase ${isLight ? "text-slate-900" : "text-white"}`}>AI FULL-STACK COPILOT</span>
           </div>
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
         </div>
@@ -1089,31 +1313,60 @@ export default api;
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {messages.length === 0 && (
-            <div className="text-center py-8 text-gray-500 text-xs space-y-3">
-              <div className="w-10 h-10 rounded-full bg-gray-800/50 flex items-center justify-center mx-auto text-gray-400">
+            <div className={`text-center py-8 text-xs space-y-3 ${isLight ? "text-slate-500" : "text-gray-500"}`}>
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center mx-auto ${isLight ? "bg-slate-100 text-slate-500" : "bg-gray-800/50 text-gray-400"}`}>
                 <Code2 className="w-5 h-5" />
               </div>
-              <p>Ready to build your next full-stack web app. Describe what you want to create below.</p>
+              <p>Describe your web app or attach multiple spec/code/image files below.</p>
             </div>
           )}
 
           {messages.map((msg, idx) => (
-            <div key={idx} className={`p-3.5 rounded-xl shadow-sm text-xs ${msg.role === 'user' ? 'bg-blue-600/20 text-blue-100 ml-4 border border-blue-800/40' : 'bg-gray-800/60 mr-4 border border-gray-700/50 text-gray-200'}`}>
-              <div className="font-semibold text-gray-400 mb-1.5 uppercase tracking-wider text-[10px] flex items-center space-x-1.5">
+            <div
+              key={idx}
+              className={`p-3.5 rounded-xl shadow-sm text-xs ${
+                msg.role === 'user'
+                  ? isLight
+                    ? 'bg-blue-50 text-slate-900 ml-4 border border-blue-200'
+                    : 'bg-blue-600/20 text-blue-100 ml-4 border border-blue-800/40'
+                  : isLight
+                  ? 'bg-slate-100 mr-4 border border-slate-200 text-slate-800'
+                  : 'bg-gray-800/60 mr-4 border border-gray-700/50 text-gray-200'
+              }`}
+            >
+              <div className={`font-semibold mb-1.5 uppercase tracking-wider text-[10px] flex items-center space-x-1.5 ${isLight ? "text-slate-500" : "text-gray-400"}`}>
                 <span>{msg.role === 'user' ? 'You' : 'Orchestrator'}</span>
               </div>
               <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {msg.attachments.map((fname, fIdx) => (
+                    <span
+                      key={fIdx}
+                      className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                        isLight
+                          ? "bg-white text-slate-700 border-slate-200"
+                          : "bg-gray-900/70 text-gray-300 border-gray-700"
+                      }`}
+                    >
+                      <FileText className="w-2.5 h-2.5 text-blue-500" />
+                      <span className="truncate max-w-[140px]">{fname}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
               
               {/* Extra badges for Agent messages */}
               {msg.details && (
-                <div className="mt-3 pt-2.5 border-t border-gray-700/40 flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 border border-blue-500/20 text-[10px] font-mono">
+                <div className={`mt-3 pt-2.5 border-t flex flex-wrap gap-1.5 ${isLight ? "border-slate-200" : "border-gray-700/40"}`}>
+                  <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px] font-mono">
                     Express Server
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 text-[10px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 text-[10px] font-mono">
                     React Frontend
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 text-[10px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-[10px] font-mono">
                     Dual-Mode API
                   </span>
                 </div>
@@ -1123,13 +1376,13 @@ export default api;
 
           {/* Loading Indicator with Stage Progression */}
           {loading && (
-             <div className="p-3.5 bg-gray-800/70 mr-4 rounded-xl text-xs border border-gray-700/60 shadow-md space-y-2">
-                <div className="flex items-center space-x-2 text-blue-400">
+             <div className={`p-3.5 mr-4 rounded-xl text-xs border shadow-md space-y-2 ${isLight ? "bg-slate-100 border-slate-200" : "bg-gray-800/70 border-gray-700/60"}`}>
+                <div className="flex items-center space-x-2 text-blue-500">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span className="font-semibold text-white">Engineering Full-Stack Solution...</span>
+                  <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>Engineering Full-Stack Solution...</span>
                 </div>
                 {statusStep && (
-                  <p className="text-[11px] text-gray-400 pl-5 italic font-mono">
+                  <p className={`text-[11px] pl-5 italic font-mono ${isLight ? "text-slate-500" : "text-gray-400"}`}>
                     {statusStep}
                   </p>
                 )}
@@ -1137,16 +1390,36 @@ export default api;
           )}
         </div>
 
-        {/* Prompt Input Box */}
-        <div className="p-4 border-t border-gray-800 bg-[#161826] space-y-3">
+        {/* Prompt Input Box (Supports Multi-File Upload & Drag-and-Drop) */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(true);
+          }}
+          onDragLeave={() => setIsDraggingFiles(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            handleFilesSelected(e.dataTransfer.files);
+          }}
+          className={`p-4 border-t space-y-2.5 transition ${
+            isDraggingFiles
+              ? isLight
+                ? "border-blue-400 bg-blue-50"
+                : "border-blue-500 bg-blue-950/30"
+              : isLight
+              ? "border-slate-200 bg-slate-50"
+              : "border-gray-800 bg-[#161826]"
+          }`}
+        >
           {files && (
-            <div className="flex items-center justify-between text-[11px] text-gray-400">
+            <div className={`flex items-center justify-between text-[11px] ${isLight ? "text-slate-600" : "text-gray-400"}`}>
               <label className="flex items-center space-x-2 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={refineMode}
                   onChange={(e) => setRefineMode(e.target.checked)}
-                  className="rounded border-gray-700 bg-[#0e1017] text-blue-500 focus:ring-0"
+                  className="rounded border-gray-600 text-blue-500 focus:ring-0"
                 />
                 <span>Refine current app on follow-up</span>
               </label>
@@ -1159,12 +1432,43 @@ export default api;
                   setApiSpec([]);
                   setPlan("");
                 }}
-                className="text-gray-400 hover:text-white underline"
+                className={`underline ${isLight ? "text-slate-600 hover:text-slate-900" : "text-gray-400 hover:text-white"}`}
               >
                 New App
               </button>
             </div>
           )}
+
+          {/* Attached Multiple Files Chips */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+              {attachments.map((file) => (
+                <div
+                  key={file.id}
+                  className={`inline-flex items-center space-x-1.5 px-2 py-1 rounded-lg text-[11px] border ${
+                    isLight
+                      ? "bg-white border-slate-200 text-slate-700"
+                      : "bg-[#0e1017] border-gray-700 text-gray-200"
+                  }`}
+                >
+                  <FileText className="w-3 h-3 text-blue-500 shrink-0" />
+                  <span className="truncate max-w-[130px] font-medium">{file.name}</span>
+                  <span className={`text-[10px] ${isLight ? "text-slate-400" : "text-gray-500"}`}>
+                    {formatFileSize(file.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(file.id)}
+                    className={`rounded-full p-0.5 transition ${isLight ? "hover:bg-slate-100 text-slate-400 hover:text-rose-600" : "hover:bg-gray-800 text-gray-400 hover:text-rose-400"}`}
+                    title="Remove file"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={promptInputRef}
             value={prompt}
@@ -1179,36 +1483,68 @@ export default api;
               files && refineMode
                 ? "e.g. Add a revenue analytics chart tab and export CSV button..."
                 : demoPreview
-                ? "Type changes to update the demo picture (e.g. emerald theme, add billing view), or click Start Build..."
-                : "e.g. Build a Hospital Management Portal with patients, doctors, appointments, and analytics..."
+                ? "Type changes to update the demo picture (e.g. add billing view), or click Start Build..."
+                : "Describe your app or drop multiple files (SQL, JSON, CSV, PDF, images)..."
             }
-            className="w-full bg-[#0e1017] text-white rounded-xl p-3 outline-none focus:ring-2 focus:ring-blue-500/80 focus:border-transparent resize-none h-28 border border-gray-700/80 placeholder-gray-500 text-xs shadow-inner transition-all"
+            className={`w-full rounded-xl p-3 outline-none focus:ring-2 focus:ring-blue-500/80 focus:border-transparent resize-none h-24 border text-xs shadow-inner transition-all ${
+              isLight
+                ? "bg-white text-slate-900 border-slate-300 placeholder-slate-400"
+                : "bg-[#0e1017] text-white border-gray-700/80 placeholder-gray-500"
+            }`}
           />
-          <button
-            onClick={() => handleGenerate()}
-            disabled={loading}
-            className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-xl transition-all shadow-lg hover:shadow-blue-500/25 active:scale-[0.98] text-xs flex items-center justify-center space-x-2"
-          >
-            {loading ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>{demoPreview ? "Building Application..." : "Generating Demo Picture..."}</span>
-              </>
-            ) : (
-              <>
-                <Send className="w-3.5 h-3.5" />
-                <span>
-                  {files && refineMode
-                    ? "Apply Changes to App"
-                    : demoPreview
-                    ? "Update Demo Picture"
-                    : prompt.trim()
-                    ? "Show Demo Picture"
-                    : "Show Demo Picture (or select preset)"}
-                </span>
-              </>
-            )}
-          </button>
+
+          {/* Hidden multi-file input + Attach button */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.html,.css,.py,.sql,.pdf,image/*"
+            onChange={(e) => handleFilesSelected(e.target.files)}
+            className="hidden"
+          />
+
+          <div className="flex items-center space-x-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading}
+              className={`flex items-center space-x-1.5 px-3 py-2.5 rounded-xl border text-xs font-medium transition shrink-0 disabled:opacity-50 ${
+                isLight
+                  ? "bg-white hover:bg-slate-100 border-slate-300 text-slate-700"
+                  : "bg-[#0e1017] hover:bg-gray-800 border-gray-700 text-gray-200"
+              }`}
+              title="Upload multiple reference files (SQL, JSON, CSV, PDF, Code, Images)"
+            >
+              <Paperclip className="w-3.5 h-3.5 text-blue-500" />
+              <span>{attachments.length > 0 ? `Files (${attachments.length})` : "Attach"}</span>
+            </button>
+
+            <button
+              onClick={() => handleGenerate()}
+              disabled={loading}
+              className="flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-xl transition-all shadow-lg hover:shadow-blue-500/25 active:scale-[0.98] text-xs flex items-center justify-center space-x-2"
+            >
+              {loading ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>{demoPreview ? "Building..." : "Generating Demo..."}</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {files && refineMode
+                      ? "Apply Changes"
+                      : demoPreview
+                      ? "Update Demo Picture"
+                      : prompt.trim() || attachments.length > 0
+                      ? "Show Demo Picture"
+                      : "Show Demo Picture"}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
       )}

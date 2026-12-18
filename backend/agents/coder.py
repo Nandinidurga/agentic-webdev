@@ -96,18 +96,25 @@ def _split_context(context: str):
 def _summarize_api_js(api_js_code: str) -> str:
     if not api_js_code:
         return "No /services/api.js generated; define clean async client functions."
-    exports = re.findall(
-        r"(?:export\s+(?:async\s+)?function\s+|export\s+const\s+|^\s*)([a-zA-Z0-9_]+)\s*[:=]\s*(?:async\s*)?\([^)]*\)",
+    named_exports = re.findall(
+        r"export\s+(?:async\s+)?function\s+([a-zA-Z0-9_$]+)\s*\(", api_js_code
+    )
+    const_exports = re.findall(
+        r"export\s+(?:const|let)\s+([a-zA-Z0-9_$]+)\s*=", api_js_code
+    )
+    obj_methods = re.findall(
+        r"^\s*([a-zA-Z0-9_$]+)\s*:\s*(?:async\s*)?\([^)]*\)\s*=>",
         api_js_code,
         re.MULTILINE,
     )
-    named_exports = re.findall(
-        r"export\s+(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\([^)]*\)", api_js_code
-    )
-    all_methods = sorted(set(exports + named_exports))
-    snippet = api_js_code[:2200]
+    has_default = "export default" in api_js_code
+    all_named = sorted(set(named_exports + const_exports))
+    all_methods = sorted(set(all_named + obj_methods))
+    snippet = api_js_code[:4200]
     return (
-        f"Detected methods in /services/api.js: {', '.join(all_methods) if all_methods else 'api object'}\n"
+        f"Named exports in /services/api.js: {', '.join(all_named) if all_named else 'None'}\n"
+        f"Object methods / helpers: {', '.join(all_methods) if all_methods else 'api object'}\n"
+        f"Has default export: {'YES (`import api from ./services/api.js`)' if has_default else 'NO (use named imports)'}\n"
         f"Reference `/services/api.js` implementation:\n```javascript\n{snippet}\n```"
     )
 
@@ -141,9 +148,29 @@ def _extract_plan_section(plan: str, section_hint: str, limit: int = 6000) -> st
     return plan[:limit]
 
 
+def _format_attachments_text(attachments: list) -> str:
+    if not attachments:
+        return ""
+    blocks = []
+    total = 0
+    for att in attachments:
+        name = att.get("name", "attachment")
+        if att.get("is_base64"):
+            blocks.append(f"--- Attached Image/Binary: {name} ({att.get('mime_type', '')}) ---")
+            continue
+        body = str(att.get("content", ""))[:2500]
+        if total + len(body) > 6000:
+            break
+        blocks.append(f"--- Attached File: {name} ---\n{body}")
+        total += len(body)
+    return "\n\n".join(blocks)
+
+
 def coder_node(state):
     print("--- CODER AGENT (MODULAR TWO-PASS FULL-STACK) ---", flush=True)
     user_prompt = state.get("prompt", "")
+    ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
+    attachments_text = _format_attachments_text(state.get("attachments") or [])
     full_plan = state.get("plan", "")
     backend_plan = _extract_plan_section(full_plan, r"BACKEND ARCHITECTURE", 6000)
     frontend_plan = _extract_plan_section(full_plan, r"FRONTEND UI|FRONTEND ARCHITECTURE", 6000)
@@ -207,7 +234,8 @@ FORMAT RULES:
             f"User Request: {user_prompt}\n\n"
             f"Architectural Plan (Backend):\n{backend_plan}\n\n"
             f"API Specification:\n{api_spec_str}\n\n"
-            f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
+            + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
+            + f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
             + (f"\nExisting Backend/API Files to preserve or refine:\n{backend_existing}" if backend_existing else "")
         )
 
@@ -225,6 +253,12 @@ FORMAT RULES:
     frontend_existing = _format_existing_context(
         reference_files,
         lambda p: "server" not in p.lower() and "api.js" not in p.lower(),
+    )
+
+    theme_guidance = (
+        "Use a crisp, high-contrast LIGHT MODE Tailwind CSS palette (`bg-slate-50`, `bg-white`, `border-slate-200`, `text-slate-900`, subtle shadows, vibrant accent buttons)."
+        if ui_theme == "light"
+        else "Use a sleek DARK MODE Tailwind CSS palette (`bg-slate-950`, `bg-slate-900/80`, `border-slate-800`, `text-slate-100`, glowing accent buttons)."
     )
 
     frontend_sys_prompt = f"""You are a Principal React UI/UX & Frontend Systems Engineer.
@@ -259,15 +293,19 @@ REQUIRED MODULAR FILE STRUCTURE (Output `/App.js` FIRST):
    - Valid JSON: `{{ "dependencies": {{ "lucide-react": "latest" }} }}` (do NOT include `react`, `react-dom`, or `react-router-dom`).
 
 CRITICAL DESIGN & SAFETY RULES:
-- Use rich Tailwind CSS classes (`bg-slate-950`, `bg-slate-900/80`, `border-slate-800`, `rounded-2xl`, `grid`, `gap-5`, etc.) for a polished modern SaaS UI tailored to the user's domain (NOT a generic to-do list).
+- {theme_guidance}
+- Use rich Tailwind CSS classes (`rounded-2xl`, `grid`, `gap-5`, semantic status pills, etc.) for a polished modern SaaS UI tailored to the user's domain (NOT a generic to-do list).
 - Initialize array states with `useState([])` and guard array operations (`(items || []).map(...)`) and numeric formatting (`(Number(val) || 0).toFixed(2)`).
+- Match every default vs named import across `./components/*.js` and `./services/api.js` (`export default ComponentName` when importing `import ComponentName from ...`), and use standard `lucide-react` icon names only.
 - Output ONLY `<<<FILE:/path>>> ... <<<END_FILE>>>` blocks. Do NOT wrap in JSON."""
 
     frontend_user_msg = (
-        f"User Request: {user_prompt}\n\n"
+        f"User Request: {user_prompt}\n"
+        f"Target UI Theme: {ui_theme.upper()} MODE\n\n"
         f"Architectural & UI Plan (Frontend):\n{frontend_plan}\n\n"
         f"API Specification:\n{api_spec_str}\n\n"
-        f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
+        + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
+        + f"Previous Reviewer Errors (fix if any):\n{errors or 'None'}\n"
         + (f"\nExisting Frontend Files to preserve or refine:\n{frontend_existing}" if frontend_existing else "")
     )
 

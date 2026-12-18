@@ -3,6 +3,8 @@ from typing import TypedDict, List, Dict, Any
 
 class AgentState(TypedDict, total=False):
     prompt: str
+    ui_theme: str
+    attachments: List[Dict[str, Any]]
     existing_files: Dict[str, str]
     plan: str
     api_spec: List[Dict[str, Any]]

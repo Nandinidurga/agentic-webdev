@@ -20,9 +20,10 @@ def heal_frontend_code(code: str) -> str:
     code = re.sub(r"useState\s*\(\s*\)", "useState([])", code)
     code = re.sub(r"useState\s*\(\s*undefined\s*\)", "useState([])", code)
 
-    # 2. Defensive array-only methods (intentionally excludes .slice to preserve String.prototype.slice)
+    # 2. Defensive array-only methods (intentionally excludes .slice to preserve String.prototype.slice
+    #    and excludes `.` in lookbehind so `res?.data.map(` or `fn().items.map(` is never corrupted)
     array_pattern = (
-        r"(?<![\)\w\?\]])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)"
+        r"(?<![\)\w\?\]\.])\b([a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)"
         r"\.(map|filter|reduce|forEach|some|every)\("
     )
 
@@ -37,7 +38,7 @@ def heal_frontend_code(code: str) -> str:
     code = re.sub(array_pattern, array_repl, code)
 
     # 3. Defensive number formatting
-    fixed_pattern = r"(?<![\.\)\]\w])\b([a-zA-Z_$][a-zA-Z0-9_$\.]*)\.toFixed\("
+    fixed_pattern = r"(?<!Number\()(?<![\.\)\]\w])\b([a-zA-Z_$][a-zA-Z0-9_$\.]*)\.toFixed\("
 
     def fixed_repl(match):
         expr = match.group(1)
@@ -100,6 +101,58 @@ def _resolve_relative_import(source_path: str, import_spec: str, all_paths_lower
         f"{lower}/index.js",
     ]
     return any(c in all_paths_lower for c in candidates)
+
+
+def _heal_unknown_lucide_icons(code: str, bad_icons: list) -> str:
+    """Rewrites unknown lucide-react named imports to a safe fallback alias (`CircleDot as Foo`)."""
+    if not code or not bad_icons:
+        return code
+    bad_set = set(bad_icons)
+
+    def _replace_import(match):
+        brace_body = match.group(1)
+        parts = [p.strip() for p in brace_body.split(",") if p.strip()]
+        rebuilt = []
+        for part in parts:
+            # Skip already aliased specs unless base is unknown
+            if " as " in part:
+                src_name, local_name = [x.strip() for x in part.split(" as ", 1)]
+                if src_name in bad_set:
+                    rebuilt.append(f"CircleDot as {local_name}")
+                else:
+                    rebuilt.append(part)
+            elif part in bad_set:
+                rebuilt.append(f"CircleDot as {part}")
+            else:
+                rebuilt.append(part)
+        return f"import {{ {', '.join(rebuilt)} }} from {match.group(2)}"
+
+    return re.sub(
+        r"""import\s*\{([^}]+)\}\s*from\s*(['"]lucide-react['"])""",
+        _replace_import,
+        code,
+        flags=re.MULTILINE,
+    )
+
+
+def _run_frontend_ast_validation(files: dict) -> dict:
+    """Runs validate_frontend.js via Node to parse JSX/JS AST, verify exports/imports, and check icons."""
+    validator_path = os.path.join(os.path.dirname(__file__), "validate_frontend.js")
+    if not os.path.exists(validator_path):
+        return {"errors": [], "unknownLucideIcons": {}, "parserAvailable": False}
+    try:
+        proc = subprocess.run(
+            ["node", validator_path],
+            input=json.dumps({"files": files}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except Exception as e:
+        print(f"Frontend AST validation skipped: {e}", flush=True)
+    return {"errors": [], "unknownLucideIcons": {}, "parserAvailable": False}
 
 
 def reviewer_node(state):
@@ -221,7 +274,7 @@ def reviewer_node(state):
         else:
             validation_logs.append("Frontend Check: Found `/services/api.js` client module.")
 
-        # 4. Auto-heal frontend React components and services
+        # 4. Auto-heal frontend React components and services BEFORE AST syntax validation
         healed_count = 0
         for path, code in list(files.items()):
             lower = path.lower()
@@ -238,6 +291,33 @@ def reviewer_node(state):
             validation_logs.append(
                 f"Auto-Healer: Injected runtime defensive guards into {healed_count} frontend file(s)."
             )
+
+        # 4b. Full Babel JSX/JS AST + Export/Import + Lucide icon verification
+        ast_report = _run_frontend_ast_validation(files)
+        unknown_icons = ast_report.get("unknownLucideIcons") or {}
+        if unknown_icons:
+            icon_healed = 0
+            for ipath, bad_list in unknown_icons.items():
+                orig_code = files.get(ipath)
+                if isinstance(orig_code, str) and bad_list:
+                    fixed_code = _heal_unknown_lucide_icons(orig_code, bad_list)
+                    if fixed_code != orig_code:
+                        files[ipath] = fixed_code
+                        if ipath in frontend_files:
+                            frontend_files[ipath] = fixed_code
+                        icon_healed += 1
+            if icon_healed > 0:
+                validation_logs.append(
+                    f"Auto-Healer: Aliased unknown lucide-react icons safely in {icon_healed} file(s)."
+                )
+                ast_report = _run_frontend_ast_validation(files)
+
+        ast_errors = ast_report.get("errors") or []
+        if ast_report.get("parserAvailable"):
+            if ast_errors:
+                errors_list.extend(ast_errors[:6])
+            else:
+                validation_logs.append("Frontend AST Check: All JSX/JS syntax and exports verified.")
 
         # 5. Validate and auto-heal package.json files
         for path, code in list(files.items()):
