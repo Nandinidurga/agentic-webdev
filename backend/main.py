@@ -100,6 +100,8 @@ class PromptRequest(BaseModel):
     approved_plan: Optional[str] = None
     approved_api_spec: Optional[list[dict[str, Any]]] = None
     approved_demo_spec: Optional[dict[str, Any]] = None
+    approved_sdlc_report: Optional[dict[str, Any]] = None
+    sdlc_approved: Optional[bool] = None
 
     @field_validator("prompt")
     @classmethod
@@ -216,12 +218,13 @@ def preview_app(body: PromptRequest):
 
         return {
             "status": "preview",
-            "message": "Demo picture ready for review — click Start Build to generate code",
+            "message": "Demo picture & SDLC specification ready for review — confirm SDLC gate and click Start Build",
             "plan": result.get("plan"),
             "api_spec": result.get("api_spec", []),
             "demo_spec": result.get("demo_spec", {}),
             "demo_image": result.get("demo_image", ""),
             "demo_images": result.get("demo_images", {}),
+            "sdlc_report": result.get("sdlc_report", {}),
         }
     except Exception as e:
         req_id = str(uuid.uuid4())
@@ -249,6 +252,18 @@ async def generate_app(request: Request, body: PromptRequest):
     total_timeout = attempt_timeout * max_attempts + 30.0
 
     try:
+        if body.sdlc_approved is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="SDLC Pre-Generation Gate blocked build: confirm the SDLC & Software Engineering checklist before generating code.",
+            )
+        if body.approved_sdlc_report and body.approved_sdlc_report.get("passed") is False:
+            issues = "; ".join(body.approved_sdlc_report.get("blocking_issues") or [])
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"SDLC Pre-Generation Gate failed: {issues or 'Mandatory SDLC criteria not satisfied.'}",
+            )
+
         graph = get_graph()
         theme = "light" if (body.ui_theme or "").lower() == "light" else "dark"
         initial_state: dict[str, Any] = {
@@ -256,6 +271,7 @@ async def generate_app(request: Request, body: PromptRequest):
             "ui_theme": theme,
             "attachments": _normalize_attachments(body.attachments),
             "existing_files": body.existing_files or {},
+            "sdlc_approved": True if body.sdlc_approved is None else body.sdlc_approved,
             "attempt": 0,
             "cancel_event": cancel_event,
         }
@@ -264,6 +280,8 @@ async def generate_app(request: Request, body: PromptRequest):
             initial_state["api_spec"] = body.approved_api_spec
             if body.approved_demo_spec:
                 initial_state["demo_spec"] = body.approved_demo_spec
+        if body.approved_sdlc_report:
+            initial_state["sdlc_report"] = body.approved_sdlc_report
 
         result = await asyncio.wait_for(
             asyncio.to_thread(graph.invoke, initial_state),
@@ -300,6 +318,7 @@ async def generate_app(request: Request, body: PromptRequest):
             "frontend_files": result.get("frontend_files", {}),
             "api_spec": result.get("api_spec", []),
             "demo_spec": result.get("demo_spec", {}),
+            "sdlc_report": result.get("sdlc_report", {}),
             "execution_result": result.get("execution_result"),
             "backend_test_results": result.get("backend_test_results"),
             "errors": errors_list,

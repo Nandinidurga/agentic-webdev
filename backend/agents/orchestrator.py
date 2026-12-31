@@ -4,6 +4,7 @@ import json
 import os
 import re
 
+from agents.sdlc_gate import evaluate_sdlc_compliance
 from langchain_core.messages import HumanMessage, SystemMessage
 from llm_factory import get_llm
 
@@ -103,9 +104,26 @@ def render_demo_mockup_svg(
     )
     active_title = _esc(active_view.get("title") or "Overview", 26)
     active_desc = _esc(active_view.get("description") or tagline, 68)
-    layout = str(active_view.get("layout") or ("dashboard" if safe_idx == 0 else "table")).lower()
-    if "analytic" in active_title.lower() or "report" in active_title.lower():
+    raw_layout = str(active_view.get("layout") or ("dashboard" if safe_idx == 0 else "table")).lower()
+    if "login" in str(active_view.get("id", "")).lower() or raw_layout in ("auth", "login"):
+        layout = "auth"
+    elif raw_layout in ("storefront", "catalog", "shop", "marketplace", "grid"):
+        layout = "storefront"
+    elif raw_layout in ("kanban", "board", "workflow"):
+        layout = "kanban"
+    elif raw_layout in ("feed", "chat", "social", "forum", "messages", "community"):
+        layout = "feed"
+    elif raw_layout in ("interactive", "quiz", "game", "player", "tool", "editor", "workspace", "calendar"):
+        layout = "interactive"
+    elif raw_layout == "analytics" or (
+        raw_layout not in ("storefront", "kanban", "feed", "interactive", "dashboard")
+        and ("analytic" in active_title.lower() or "report" in active_title.lower())
+    ):
         layout = "analytics"
+    elif raw_layout == "table":
+        layout = "table"
+    else:
+        layout = "dashboard"
 
     kpis = (demo_spec.get("kpis") or [])[:4]
     while len(kpis) < 4:
@@ -133,7 +151,156 @@ def render_demo_mockup_svg(
 
     body_svg = []
 
-    if layout == "analytics":
+    if layout == "auth":
+        body_svg.append(
+            f'<rect x="460" y="164" width="600" height="520" rx="20" fill="{card_bg}" stroke="{border_col}" stroke-width="1.5"/>'
+            f'<rect x="720" y="196" width="80" height="10" rx="5" fill="url(#accentGrad)"/>'
+            f'<text x="760" y="242" text-anchor="middle" fill="{text_primary}" font-size="22" font-weight="700">Welcome to {app_name}</text>'
+            f'<text x="760" y="268" text-anchor="middle" fill="{text_muted}" font-size="12.5">Sign in or create an account to access the workspace</text>'
+            f'<rect x="520" y="294" width="236" height="36" rx="10" fill="url(#accentGrad)"/>'
+            f'<text x="638" y="317" text-anchor="middle" fill="#ffffff" font-size="12.5" font-weight="700">Sign In</text>'
+            f'<rect x="764" y="294" width="236" height="36" rx="10" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<text x="882" y="317" text-anchor="middle" fill="{text_muted}" font-size="12.5" font-weight="600">Create Account</text>'
+            f'<text x="520" y="362" fill="{text_secondary}" font-size="11.5" font-weight="600">Email Address</text>'
+            f'<rect x="520" y="372" width="480" height="42" rx="10" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<text x="536" y="398" fill="{text_primary}" font-size="12.5" font-family="monospace">admin@demo.com</text>'
+            f'<text x="520" y="444" fill="{text_secondary}" font-size="11.5" font-weight="600">Password</text>'
+            f'<rect x="520" y="454" width="480" height="42" rx="10" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<text x="536" y="480" fill="{text_primary}" font-size="14" font-family="monospace">••••••••</text>'
+            f'<rect x="520" y="520" width="480" height="44" rx="12" fill="url(#accentGrad)"/>'
+            f'<text x="760" y="547" text-anchor="middle" fill="#ffffff" font-size="13.5" font-weight="700">Sign In to Workspace</text>'
+            f'<rect x="520" y="580" width="480" height="40" rx="10" fill="{trend_bg}" opacity="0.85"/>'
+            f'<text x="760" y="605" text-anchor="middle" fill="{trend_fg}" font-size="12" font-weight="600">One-Click Demo Login (admin@demo.com / Demo@123)</text>'
+            f'<text x="760" y="652" text-anchor="middle" fill="{text_muted}" font-size="11">Backed by POST /api/auth/login &amp; /api/auth/register</text>'
+        )
+
+    elif layout == "storefront":
+        body_svg.append(
+            f'<rect x="264" y="138" width="984" height="54" rx="12" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<rect x="282" y="149" width="320" height="32" rx="8" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<text x="298" y="169" fill="{text_muted}" font-size="12">Search {active_title}...</text>'
+            f'<rect x="1080" y="149" width="148" height="32" rx="8" fill="url(#accentGrad)"/>'
+            f'<text x="1154" y="169" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Active Cart (2)</text>'
+        )
+        card_items = (rows * 2)[:6]
+        for ci, item in enumerate(card_items):
+            col_i = ci % 3
+            row_i = ci // 3
+            cx = 264 + col_i * 334
+            cy = 210 + row_i * 256
+            item_vals = list(item.values()) if isinstance(item, dict) else [f"Item {ci+1}"]
+            title_txt = _esc(item.get("name") or item.get("title") or (item_vals[1] if len(item_vals) > 1 else item_vals[0]), 22)
+            sub_txt = _esc(item.get("category") or item.get("description") or item.get("status") or "Featured", 26)
+            price_txt = _esc(item.get("price") or item.get("metric") or item.get("status") or "$29.00", 14)
+            body_svg.append(
+                f'<rect x="{cx}" y="{cy}" width="316" height="236" rx="14" fill="{card_bg}" stroke="{border_col}" stroke-width="1.2"/>'
+                f'<rect x="{cx+16}" y="{cy+16}" width="284" height="104" rx="10" fill="{input_bg}" stroke="{border_col}"/>'
+                f'<rect x="{cx+26}" y="{cy+26}" width="72" height="20" rx="10" fill="{trend_bg}"/>'
+                f'<text x="{cx+62}" y="{cy+40}" text-anchor="middle" fill="{trend_fg}" font-size="10" font-weight="700">{price_txt}</text>'
+                f'<text x="{cx+18}" y="{cy+146}" fill="{text_primary}" font-size="14" font-weight="700">{title_txt}</text>'
+                f'<text x="{cx+18}" y="{cy+168}" fill="{text_muted}" font-size="11.5">{sub_txt}</text>'
+                f'<rect x="{cx+16}" y="{cy+186}" width="284" height="34" rx="9" fill="url(#accentGrad)"/>'
+                f'<text x="{cx+158}" y="{cy+207}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Select / Add</text>'
+            )
+
+    elif layout == "kanban":
+        stage_names = ["Backlog / Queue", "In Progress", "Completed / Ready"]
+        for si, stitle in enumerate(stage_names):
+            sx = 264 + si * 334
+            body_svg.append(
+                f'<rect x="{sx}" y="138" width="316" height="588" rx="14" fill="{card_bg}" stroke="{border_col}" stroke-width="1.2"/>'
+                f'<text x="{sx+18}" y="168" fill="{text_primary}" font-size="13.5" font-weight="700">{stitle}</text>'
+                f'<rect x="{sx+260}" y="150" width="38" height="22" rx="11" fill="{pill_inactive}"/>'
+                f'<text x="{sx+279}" y="165" text-anchor="middle" fill="{text_secondary}" font-size="11" font-weight="700">{2 + (si % 2)}</text>'
+            )
+            for ci in range(3):
+                cy = 192 + ci * 168
+                row = rows[(si + ci) % max(len(rows), 1)] if rows else {}
+                cname = _esc(row.get("name") or row.get("title") or f"Workflow Card {si+1}.{ci+1}", 24)
+                cmeta = _esc(row.get("category") or row.get("assignee") or row.get("status") or "Interactive Card", 26)
+                body_svg.append(
+                    f'<rect x="{sx+14}" y="{cy}" width="288" height="148" rx="12" fill="{input_bg}" stroke="{border_col}"/>'
+                    f'<rect x="{sx+28}" y="{cy+16}" width="78" height="20" rx="8" fill="{trend_bg}"/>'
+                    f'<text x="{sx+67}" y="{cy+30}" text-anchor="middle" fill="{trend_fg}" font-size="10" font-weight="700">{_esc(stitle.split()[0], 10)}</text>'
+                    f'<text x="{sx+28}" y="{cy+62}" fill="{text_primary}" font-size="13" font-weight="600">{cname}</text>'
+                    f'<text x="{sx+28}" y="{cy+84}" fill="{text_muted}" font-size="11">{cmeta}</text>'
+                    f'<rect x="{sx+28}" y="{cy+106}" width="110" height="24" rx="6" fill="url(#accentGrad)"/>'
+                    f'<text x="{sx+83}" y="{cy+122}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="600">Move / Inspect</text>'
+                )
+
+    elif layout == "feed":
+        body_svg.append(
+            f'<rect x="264" y="138" width="290" height="588" rx="14" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<text x="284" y="168" fill="{text_primary}" font-size="14" font-weight="700">Channels &amp; Threads</text>'
+        )
+        for ti, row in enumerate((rows * 2)[:5]):
+            ty = 190 + ti * 84
+            tname = _esc(row.get("name") or row.get("title") or f"Thread #{ti+1}", 20)
+            tsub = _esc(row.get("status") or row.get("category") or "Live activity", 22)
+            bg = "url(#accentGrad)" if ti == 0 else input_bg
+            tc = "#ffffff" if ti == 0 else text_primary
+            sc = "#e2e8f0" if ti == 0 else text_muted
+            body_svg.append(
+                f'<rect x="278" y="{ty}" width="262" height="70" rx="10" fill="{bg}" stroke="{border_col}"/>'
+                f'<text x="294" y="{ty+28}" fill="{tc}" font-size="13" font-weight="600">{tname}</text>'
+                f'<text x="294" y="{ty+50}" fill="{sc}" font-size="11">{tsub}</text>'
+            )
+        body_svg.append(
+            f'<rect x="572" y="138" width="676" height="588" rx="14" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<text x="594" y="168" fill="{text_primary}" font-size="14" font-weight="700">{active_title} Stream</text>'
+            f'<line x1="572" y1="186" x2="1248" y2="186" stroke="{border_col}"/>'
+        )
+        for mi, row in enumerate((rows * 2)[:3]):
+            my = 208 + mi * 136
+            mname = _esc(row.get("name") or row.get("author") or f"Entry {mi+1}", 28)
+            mbody = _esc(row.get("description") or row.get("summary") or row.get("status") or "Interactive update & user response", 52)
+            body_svg.append(
+                f'<rect x="594" y="{my}" width="632" height="114" rx="12" fill="{input_bg}" stroke="{border_col}"/>'
+                f'<text x="614" y="{my+32}" fill="{text_primary}" font-size="13" font-weight="700">{mname}</text>'
+                f'<text x="614" y="{my+60}" fill="{text_secondary}" font-size="12">{mbody}</text>'
+                f'<rect x="614" y="{my+78}" width="84" height="22" rx="8" fill="{trend_bg}"/>'
+                f'<text x="656" y="{my+93}" text-anchor="middle" fill="{trend_fg}" font-size="10.5" font-weight="600">React / Reply</text>'
+            )
+        body_svg.append(
+            f'<rect x="594" y="644" width="516" height="56" rx="12" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<text x="614" y="676" fill="{text_muted}" font-size="12">Write a new message, comment, or post...</text>'
+            f'<rect x="1124" y="644" width="102" height="56" rx="12" fill="url(#accentGrad)"/>'
+            f'<text x="1175" y="676" text-anchor="middle" fill="#ffffff" font-size="12.5" font-weight="700">Publish</text>'
+        )
+
+    elif layout == "interactive":
+        body_svg.append(
+            f'<rect x="264" y="138" width="660" height="588" rx="16" fill="{card_bg}" stroke="{border_col}" stroke-width="1.2"/>'
+            f'<text x="290" y="176" fill="{text_primary}" font-size="17" font-weight="700">{active_title} Workspace</text>'
+            f'<text x="290" y="200" fill="{text_muted}" font-size="12">{active_desc}</text>'
+            f'<rect x="290" y="224" width="608" height="390" rx="14" fill="{input_bg}" stroke="{border_col}"/>'
+            f'<rect x="330" y="258" width="528" height="64" rx="12" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<text x="352" y="295" fill="{text_primary}" font-size="14" font-weight="600">Interactive Stage / Domain Canvas / Live Controls</text>'
+            f'<rect x="330" y="346" width="252" height="106" rx="12" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<text x="352" y="390" fill="{text_secondary}" font-size="13" font-weight="600">Primary Action Panel</text>'
+            f'<rect x="606" y="346" width="252" height="106" rx="12" fill="{card_bg}" stroke="{border_col}"/>'
+            f'<text x="628" y="390" fill="{text_secondary}" font-size="13" font-weight="600">Live Output / Feedback</text>'
+            f'<rect x="290" y="636" width="210" height="48" rx="12" fill="url(#accentGrad)"/>'
+            f'<text x="395" y="665" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Run / Submit Action</text>'
+            f'<rect x="518" y="636" width="160" height="48" rx="12" fill="{pill_inactive}"/>'
+            f'<text x="598" y="665" text-anchor="middle" fill="{text_primary}" font-size="12.5" font-weight="600">Reset / Next</text>'
+        )
+        body_svg.append(
+            f'<rect x="942" y="138" width="306" height="588" rx="16" fill="{card_bg}" stroke="{border_col}" stroke-width="1.2"/>'
+            f'<text x="964" y="176" fill="{text_primary}" font-size="15" font-weight="700">Live State &amp; History</text>'
+        )
+        for ri, row in enumerate((rows * 2)[:4]):
+            ry = 204 + ri * 122
+            rtitle = _esc(row.get("name") or row.get("title") or f"State Item {ri+1}", 22)
+            rval = _esc(row.get("status") or row.get("metric") or "Ready", 18)
+            body_svg.append(
+                f'<rect x="964" y="{ry}" width="262" height="104" rx="12" fill="{input_bg}" stroke="{border_col}"/>'
+                f'<text x="982" y="{ry+36}" fill="{text_primary}" font-size="13" font-weight="600">{rtitle}</text>'
+                f'<rect x="982" y="{ry+54}" width="110" height="24" rx="8" fill="{trend_bg}"/>'
+                f'<text x="1037" y="{ry+70}" text-anchor="middle" fill="{trend_fg}" font-size="11" font-weight="600">{rval}</text>'
+            )
+
+    elif layout == "analytics":
         for idx, kpi in enumerate(kpis):
             x = 264 + idx * 246
             label = _esc(kpi.get("label", "KPI"), 22)
@@ -187,7 +354,7 @@ def render_demo_mockup_svg(
                 f'<text x="{ex+14}" y="676" fill="{text_muted}" font-size="11">{_esc(ep.get("description","Endpoint"),28)}</text>'
             )
 
-    elif layout == "table" and safe_idx != 0:
+    elif layout == "table":
         body_svg.append(
             f'<rect x="264" y="138" width="984" height="58" rx="12" fill="{card_bg}" stroke="{border_col}" stroke-width="1.2"/>'
             f'<rect x="282" y="151" width="260" height="32" rx="8" fill="{input_bg}" stroke="{border_col}"/>'
@@ -378,43 +545,73 @@ def render_all_demo_images(demo_spec: dict, api_spec: list, ui_theme: str = "dar
     return images
 
 
+def _infer_archetype(prompt: str) -> str:
+    low = (prompt or "").lower()
+    if any(k in low for k in ("shop", "store", "ecommerce", "e-commerce", "marketplace", "cart", "checkout", "restaurant", "menu", "food delivery")):
+        return "storefront"
+    if any(k in low for k in ("kanban", "sprint", "board", "trello", "pipeline", "roadmap")):
+        return "kanban"
+    if any(k in low for k in ("chat", "message", "forum", "social", "community", "feed", "blog", "comments", "twitter", "reddit")):
+        return "feed"
+    if any(k in low for k in ("quiz", "trivia", "exam", "flashcard", "game", "tic tac", "chess", "player", "music", "podcast", "calculator", "converter", "timer", "markdown", "editor", "workout", "recipe", "calendar", "weather")):
+        return "interactive"
+    return "dashboard"
+
+
 def _build_fallback_demo_spec(prompt: str, api_spec: list) -> dict:
-    """Derives a clean UI demo spec from prompt & api_spec if LLM omits json:demo_spec."""
+    """Derives an archetype-appropriate UI demo spec from prompt & api_spec if LLM omits json:demo_spec."""
+    archetype = _infer_archetype(prompt)
     resource_names = []
     for ep in api_spec or []:
         path = ep.get("path", "")
         parts = [p for p in path.split("/") if p and p != "api" and not p.startswith(":")]
-        if parts and parts[0] not in ("health", "analytics", "summary"):
+        if parts and parts[0] not in ("health", "analytics", "summary", "auth"):
             name = parts[0].capitalize()
             if name not in resource_names:
                 resource_names.append(name)
 
     if not resource_names:
-        resource_names = ["Records", "Workflows"]
+        resource_names = ["Records", "Activity"]
+
+    primary_layout = archetype if archetype in ("storefront", "kanban", "feed", "interactive") else "dashboard"
+    primary_title = {
+        "storefront": f"{resource_names[0]} Catalog",
+        "kanban": f"{resource_names[0]} Board",
+        "feed": f"{resource_names[0]} Stream",
+        "interactive": f"{resource_names[0]} Studio",
+    }.get(primary_layout, "Overview Dashboard")
 
     views = [
         {
-            "id": "overview",
-            "title": "Overview Dashboard",
-            "description": "Executive KPI metrics, live activity feed, and visual breakdown charts.",
-            "layout": "dashboard",
+            "id": "workspace" if primary_layout != "dashboard" else "overview",
+            "title": primary_title,
+            "description": f"Interactive {archetype} experience tailored to the user prompt.",
+            "layout": primary_layout,
         }
     ]
-    for r in resource_names[:3]:
+    for r in resource_names[:2]:
         views.append(
             {
                 "id": r.lower(),
                 "title": r,
-                "description": f"Searchable, filterable {r.lower()} management table with create/edit modal.",
-                "layout": "table",
+                "description": f"Live {r.lower()} exploration, filtering, and management.",
+                "layout": "storefront" if primary_layout == "storefront" else ("kanban" if primary_layout == "kanban" else "table"),
             }
         )
     views.append(
         {
             "id": "analytics",
-            "title": "Analytics & Reports",
-            "description": "Live aggregated stats, distribution metrics, and API insights.",
+            "title": "Insights & Activity",
+            "description": "Live domain metrics and API activity overview.",
             "layout": "analytics",
+        }
+    )
+    views.append(
+        {
+            "id": "login",
+            "title": "Login & Auth",
+            "description": "Sign-in & registration gateway with demo credentials and Sign Out.",
+            "layout": "auth",
         }
     )
 
@@ -443,6 +640,7 @@ def _build_fallback_demo_spec(prompt: str, api_spec: list) -> dict:
 
     return {
         "appName": app_name,
+        "archetype": archetype,
         "tagline": prompt[:120],
         "accent": "blue",
         "kpis": [
@@ -491,15 +689,23 @@ def orchestrator_node(state):
         raise TimeoutError("Orchestrator execution aborted: shared cancel flag active.")
     ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
 
-    # Passthrough if user already approved a preview blueprint
+    # Passthrough if user already approved a preview blueprint & SDLC specification
     if state.get("plan") and state.get("api_spec"):
-        print("Orchestrator: Using user-approved architectural plan & API spec.", flush=True)
+        print("Orchestrator: Using user-approved architectural plan, API spec & SDLC report.", flush=True)
+        sdlc_report = state.get("sdlc_report") or evaluate_sdlc_compliance(
+            prompt=state.get("prompt", ""),
+            plan=state["plan"],
+            api_spec=state["api_spec"],
+            demo_spec=state.get("demo_spec") or {},
+        )
         return {
             "plan": state["plan"],
             "api_spec": state["api_spec"],
             "demo_spec": state.get("demo_spec") or {},
             "demo_image": state.get("demo_image") or "",
             "demo_images": state.get("demo_images") or {},
+            "sdlc_report": sdlc_report,
+            "sdlc_approved": state.get("sdlc_approved", True),
             "iteration": state.get("iteration", 0),
         }
 
@@ -523,29 +729,46 @@ def orchestrator_node(state):
     )
 
     system_prompt = f"""You are the Lead Architect & Orchestrator for a Full-Stack AI Web Application Studio.
-Your job is to design comprehensive, multi-module, production-grade web applications (NOT minimal single-list demos).
+Your job is to design a genuinely tailored, domain-authentic full-stack application for **WHATEVER prompt the user submits** — never force non-admin prompts into a generic admin dashboard template!
 {theme_line}
 If the user attached reference files (schemas, JSON, specs, CSVs, code, or UI screenshots), incorporate their exact entities, fields, and layout cues into the plan.
 
-Design BOTH layers in detail:
+First, classify the prompt into the best fitting **Application Archetype**:
+- `storefront`: E-commerce, restaurant ordering, booking catalog, ticket/seat reservation, digital shop (card grid + cart/reservation drawer + checkout).
+- `kanban`: Project/sprint planner, task board, hiring/sales pipeline, workflow tracker (draggable/clickable multi-column boards + card editor).
+- `feed`: Social community, chat/messaging, forum, blog/comments, microblogging, support inbox (channel/thread selector + interactive feed/messages + composer).
+- `interactive`: Quiz/exam runner, flashcard trainer, music/podcast player, coding tool, markdown/notes workspace, budget/mortgage/fitness calculator, calendar/scheduler, or browser game with leaderboard (rich interactive primary stage + real-time scoring/controls + persisted session/results API).
+- `dashboard` / `crud`: Multi-entity operational portal, healthcare/school/ERP/inventory/CRM management (KPIs + charts + searchable/filterable entity management).
+
+Design BOTH layers in detail, matching the chosen archetype:
 
 1. BACKEND ARCHITECTURE (Node.js + Express.js on port 5000):
    - Server entry point: `/server.js` using `express`, `cors`, and `express.json()`.
-   - Multi-Entity In-Memory Data Store: Define 2 to 4 interconnected domain collections with 5-8 realistic seed records each (avoid generic "items" or "tasks" unless the prompt explicitly asks for tasks).
-   - Full RESTful API (6-12 endpoints):
-     * CRUD endpoints per domain entity.
-     * Query filtering/search params (`?search=`, `?status=`, `?category=`).
-     * Workflow/action endpoints (`PATCH /api/.../:id/status`, etc.).
-     * Aggregation endpoint `GET /api/analytics` returning KPI totals, breakdown metrics, and chart series.
-     * Healthcheck `GET /api/health`.
+   - Authentication & Users Store: Seeded `users` collection (`admin@demo.com` / `Demo@123`) plus `POST /api/auth/login`, `POST /api/auth/register`, and `GET /api/auth/me` endpoints returning `{{"token": "...", "user": {{...}}}}`.
+   - Domain-Specific In-Memory Data Store: Define 2 to 4 interconnected domain collections tailored strictly to the user's prompt (with 5-8 realistic seed records each — NEVER default to generic "items" or "tasks" unless the prompt is a task manager).
+   - Full RESTful API (7-14 endpoints including auth routes):
+     * Authentication routes: `POST /api/auth/login`, `POST /api/auth/register`, `GET /api/auth/me`.
+     * Domain endpoints matching the prompt's exact workflows (e.g. CRUD, `/submit`, `/checkout`, `/move`, `/messages`, `/votes`, `/scores`, query filters `?search=&status=&category=`, `GET /api/analytics` when metrics fit, and `GET /api/health`).
 
 2. FRONTEND UI & COMPONENT ARCHITECTURE (Modular React + Tailwind CSS):
    - Visual Design System: Define a cohesive Tailwind CSS theme matching {ui_theme.upper()} MODE and an accent color from: blue, emerald, violet, amber, rose, cyan.
-   - Multi-View App Shell (3-4 navigable views): Overview Dashboard, Primary Domain Workspace, Secondary Entity/Workflow View, Analytics/Reports + Detail Modal.
-   - Modular Component Files: `/App.js`, `/components/Sidebar.js`, `/components/Header.js`, `/components/OverviewView.js`, `/components/ManagementView.js`, `/components/DetailModal.js`, `/services/api.js`.
+   - Authentication Gateway (`/components/LoginView.js`): Every generated application starts on a polished Login / Register page (with email, password, Sign In / Sign Up mode toggle, visible one-click Demo Login button for instant testing, and Sign Out button inside the authenticated app shell).
+   - Prompt-Authentic Multi-View App Shell (3-5 navigable views): Choose views and custom modular components under `/components/*.js` that natively fit the prompt (for example, `StorefrontGrid.js` + `CartDrawer.js` for shopping; `BoardView.js` for kanban; `QuizStage.js` for quizzes; `ChatRoom.js` for messaging; `PlayerStage.js` for music/media; or `OverviewView.js` + `ManagementView.js` for portals), plus `/App.js` and `/services/api.js`.
 
 3. STRUCTURED CONTRACTS (REQUIRED AT THE END):
-   First, provide the `json:api_spec` block:
+   First, provide a `json:sdlc_spec` block enforcing Software Engineering (SDLC) before implementation:
+   ```json:sdlc_spec
+   {{
+     "roles": ["Primary User", "Administrator"],
+     "entities": [{{"name": "domain_entity", "fields": ["id", "title", "status", "createdAt"]}}],
+     "functionalRequirements": ["FR-1: ...", "FR-2: ..."],
+     "nonFunctionalRequirements": ["NFR-1: Payload validation & 400/404 handling", "NFR-2: Dual-mode mock resilience"],
+     "sePrinciples": ["Separation of Concerns", "Contract-First REST APIs", "Defensive State Rendering"],
+     "testCases": ["TC-1: GET /api/health returns 200", "TC-2: Core domain action & validation work end-to-end"]
+   }}
+   ```
+
+   Second, provide the `json:api_spec` block:
    ```json:api_spec
    [
      {{
@@ -557,17 +780,18 @@ Design BOTH layers in detail:
    ]
    ```
 
-   Second, provide a `json:demo_spec` block summarizing the visual UI demo pictures shown to the user before full generation:
+   Third, provide a `json:demo_spec` block summarizing the UI demo pictures shown to the user before full generation (choose each view's `layout` from: `dashboard`, `table`, `storefront`, `kanban`, `feed`, `interactive`, `analytics`, `auth`):
    ```json:demo_spec
    {{
      "appName": "Short Domain App Name",
+     "archetype": "storefront | kanban | feed | interactive | dashboard | crud",
      "tagline": "One-sentence summary of the app",
      "accent": "emerald",
      "kpis": [
        {{"label": "Metric 1", "value": "42", "trend": "+12%"}}
      ],
      "views": [
-       {{"id": "overview", "title": "Overview", "description": "KPI dashboard & charts", "layout": "dashboard"}}
+       {{"id": "workspace", "title": "Primary View", "description": "Authentic view for this prompt", "layout": "interactive"}}
      ],
      "sampleRows": [
        {{"id": "1", "name": "Realistic Sample 1", "status": "Active", "metric": "$120"}}
@@ -575,7 +799,7 @@ Design BOTH layers in detail:
    }}
    ```
 
-Output a clear, structured Markdown specification followed by the ```json:api_spec and ```json:demo_spec blocks."""
+Output a clear, structured Markdown specification following SDLC phases (Requirements, System Design, Modular UI Architecture, V&V) followed by ```json:sdlc_spec, ```json:api_spec, and ```json:demo_spec blocks."""
 
     human_content, has_images = _build_human_content(prompt, attachments, existing_summary)
     messages = [
@@ -680,13 +904,43 @@ Output a clear, structured Markdown specification followed by the ```json:api_sp
 
     if not demo_spec or not isinstance(demo_spec, dict) or not demo_spec.get("views"):
         demo_spec = _build_fallback_demo_spec(prompt, api_spec)
+    elif not any(
+        isinstance(v, dict) and (v.get("id") == "login" or v.get("layout") == "auth")
+        for v in demo_spec.get("views", [])
+    ):
+        demo_spec["views"] = list(demo_spec["views"][:5]) + [
+            {
+                "id": "login",
+                "title": "Login & Auth",
+                "description": "Sign-in & registration gateway with demo credentials and Sign Out.",
+                "layout": "auth",
+            }
+        ]
 
     demo_images = render_all_demo_images(demo_spec, api_spec, ui_theme=ui_theme)
     first_view_id = next(iter(demo_images.keys()), "overview")
     demo_image = demo_images.get(first_view_id, "")
 
+    # Extract sdlc_spec & run deterministic SDLC / Software Engineering pre-generation gate
+    sdlc_spec = None
+    try:
+        sdlc_match = re.search(r"```(?:json:sdlc_spec)\s*(\{[\s\S]*?\})\s*```", content)
+        if sdlc_match:
+            sdlc_spec = json.loads(sdlc_match.group(1))
+    except Exception as e:
+        print(f"Orchestrator warning (sdlc_spec): {e}", flush=True)
+
+    sdlc_report = evaluate_sdlc_compliance(
+        prompt=prompt,
+        plan=content,
+        api_spec=api_spec,
+        demo_spec=demo_spec,
+        sdlc_spec=sdlc_spec,
+    )
+
     print(
-        f"Orchestrator ({ui_theme} mode) identified {len(api_spec)} API endpoints and rendered {len(demo_images)} UI demo pictures.",
+        f"Orchestrator ({ui_theme} mode) identified {len(api_spec)} API endpoints, "
+        f"rendered {len(demo_images)} UI demo pictures, and scored SDLC gate at {sdlc_report['score']}%.",
         flush=True,
     )
 
@@ -696,5 +950,7 @@ Output a clear, structured Markdown specification followed by the ```json:api_sp
         "demo_spec": demo_spec,
         "demo_image": demo_image,
         "demo_images": demo_images,
+        "sdlc_report": sdlc_report,
+        "sdlc_approved": state.get("sdlc_approved", sdlc_report["passed"]),
         "iteration": state.get("iteration", 0),
     }

@@ -11,11 +11,12 @@ Architecture:
 """
 
 import os
+import sqlite3
 from typing import Any
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
-load_dotenv()
+load_dotenv(find_dotenv())
 
 # Module-level singletons for embeddings and Chroma vectorstore
 _EMBEDDINGS = None
@@ -24,11 +25,41 @@ _VECTORSTORE = None
 CHROMA_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "chroma_db"))
 
 
+def _get_chroma_dimension(db_path: str) -> int | None:
+    sqlite_path = os.path.join(db_path, "chroma.sqlite3")
+    if not os.path.exists(sqlite_path):
+        return None
+    try:
+        conn = sqlite3.connect(sqlite_path)
+        row = conn.execute(
+            "SELECT dimension FROM collections WHERE name='langchain' LIMIT 1"
+        ).fetchone()
+        conn.close()
+        return int(row[0]) if row and row[0] is not None else None
+    except Exception:
+        return None
+
+
+class _ChromaONNXEmbeddings:
+    """Lightweight LangChain-compatible 384-d embedding wrapper over Chroma's built-in ONNX embedder."""
+
+    def __init__(self):
+        from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+
+        self._ef = DefaultEmbeddingFunction()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [list(map(float, vec)) for vec in self._ef(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return list(map(float, self._ef([text])[0]))
+
+
 def get_vectorstore():
     """
-    Module singleton provider for Chroma vector store and HuggingFace embeddings.
-    Builds embeddings model and connects to local Chroma DB.
-    Retries on subsequent calls if a previous initialization attempt failed.
+    Module singleton provider for Chroma vector store and matching embeddings.
+    Uses 384-d all-MiniLM-L6-v2 (HuggingFace if installed / mocked, or Chroma's built-in ONNX),
+    or 3072-d Gemini when matched to an existing 3072-d collection.
     """
     global _EMBEDDINGS, _VECTORSTORE
     if _VECTORSTORE is not None:
@@ -38,21 +69,44 @@ def get_vectorstore():
         return None
 
     try:
-        from langchain_chroma import Chroma
-        from langchain_huggingface import HuggingFaceEmbeddings
+        provider = os.getenv("EMBEDDING_PROVIDER", "").lower().strip()
+        dim = _get_chroma_dimension(CHROMA_DB_PATH)
+        use_gemini = provider == "gemini" or dim == 3072
 
-        if _EMBEDDINGS is None:
-            _EMBEDDINGS = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+        if use_gemini:
+            try:
+                from langchain_chroma import Chroma
+            except ImportError:
+                from langchain_community.vectorstores import Chroma
+            from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+            if _EMBEDDINGS is None:
+                _EMBEDDINGS = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
+        else:
+            try:
+                from langchain_chroma import Chroma
+                from langchain_huggingface import HuggingFaceEmbeddings
+
+                if _EMBEDDINGS is None:
+                    _EMBEDDINGS = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+            except ImportError:
+                from langchain_community.vectorstores import Chroma
+
+                if _EMBEDDINGS is None:
+                    _EMBEDDINGS = _ChromaONNXEmbeddings()
 
         vs = Chroma(
             persist_directory=CHROMA_DB_PATH,
             embedding_function=_EMBEDDINGS,
-            collection_name="langchain"
+            collection_name="langchain",
         )
         _VECTORSTORE = vs
         return _VECTORSTORE
     except Exception as err:
-        print(f"Warning: Failed to initialize Chroma singleton (will retry on next request): {err}", flush=True)
+        print(
+            f"Warning: Failed to initialize Chroma singleton (will retry on next request): {err}",
+            flush=True,
+        )
         _VECTORSTORE = None
         return None
 

@@ -35,7 +35,7 @@ import {
   FileText
 } from "lucide-react";
 import { buildZipBlob } from "../lib/zipExporter";
-import DemoPreview, { DemoSpec } from "../components/DemoPreview";
+import DemoPreview, { DemoSpec, SdlcReport } from "../components/DemoPreview";
 
 interface ApiEndpoint {
   method: string;
@@ -163,6 +163,7 @@ export default function Home() {
     demo_spec: DemoSpec;
     demo_image: string;
     demo_images: Record<string, string>;
+    sdlc_report?: SdlcReport | null;
     attachments?: AttachedFile[];
   } | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -251,10 +252,12 @@ export default function Home() {
   });
 
   const presetPrompts = [
-    "Hospital Clinic Portal with patient records, doctor schedules, appointment booking, and revenue analytics",
-    "Multi-Vendor E-Commerce Marketplace with product catalog, shopping cart, order management, and sales charts",
-    "SaaS CRM & Sales Pipeline with lead stages, deal tracker, customer profiles, and conversion dashboard",
-    "University Learning Management System (LMS) with courses, student enrollments, assignments, and grade analytics"
+    "Online Bookstore & Reading Club with book grid, shopping cart drawer, checkout, and member reviews",
+    "Kanban Project Board with drag/move status columns, sprint backlog cards, and priority filters",
+    "Team Chat & Community Channels app with channel switcher, live message composer, and thread reactions",
+    "Interactive Coding Quiz & Flashcard Studio with timed quiz runner, live scorecards, and leaderboard",
+    "Personal Finance & Expense Splitter with group budgets, split bills calculator, and monthly spending charts",
+    "Hospital Clinic Portal with patient records, doctor schedules, appointment booking, and revenue analytics"
   ];
 
   const callBackendEndpoints = async (path: string, payload: Record<string, unknown>) => {
@@ -299,6 +302,8 @@ export default function Home() {
     approved_plan?: string;
     approved_api_spec?: ApiEndpoint[];
     approved_demo_spec?: DemoSpec;
+    approved_sdlc_report?: SdlcReport | null;
+    sdlc_approved?: boolean;
   }) => {
     setLoading(true);
     setStatusStep("Retrieving React & Express RAG architecture patterns...");
@@ -626,8 +631,11 @@ export default api;
       rawTyped ||
       (currentAttachments.length > 0
         ? `Build a complete full-stack web application based on the attached file(s): ${currentAttachments.map((a) => a.name).join(", ")}`
-        : presetPrompts[0]);
-    if (!promptToUse) return;
+        : "");
+    if (!promptToUse) {
+      promptInputRef.current?.focus();
+      return;
+    }
 
     if (!customPrompt) {
       setPrompt("");
@@ -688,6 +696,7 @@ export default api;
         },
         demo_image: previewData.demo_image || "",
         demo_images: previewData.demo_images || {},
+        sdlc_report: previewData.sdlc_report || null,
         attachments: combinedAttachments,
       });
       setPlan(previewData.plan || "");
@@ -695,9 +704,10 @@ export default api;
 
       const viewCount = previewData.demo_spec?.views?.length || 0;
       const epCount = previewData.api_spec?.length || 0;
+      const sdlcScore = previewData.sdlc_report?.score ?? 100;
       setMessages(prev => [...prev, {
         role: 'agent',
-        text: `Demo picture ready for "${previewData.demo_spec?.appName || 'your app'}" (${viewCount} UI views, ${epCount} REST APIs).\nNo files have been generated yet. Review the demo picture and click "Start Build" if you like it, or type changes here to regenerate the demo.`,
+        text: `Demo picture & SDLC specification ready for "${previewData.demo_spec?.appName || 'your app'}" (${viewCount} UI views, ${epCount} REST APIs, SDLC Gate: ${sdlcScore}%).\nNo files have been generated yet. Review the SDLC & SE checklist and demo picture, check the approval box, and click "Start Build".`,
       }]);
     } catch (error: any) {
       console.error(error);
@@ -716,7 +726,7 @@ export default api;
     if (!demoPreview || loading) return;
     setMessages(prev => [...prev, {
       role: 'user',
-      text: `Start Build approved for "${demoPreview.demo_spec.appName}".`,
+      text: `SDLC & SE Rules Approved (${demoPreview.sdlc_report?.score ?? 100}%) — Start Build for "${demoPreview.demo_spec.appName}".`,
     }]);
     await runFullGeneration({
       prompt: demoPreview.prompt,
@@ -725,6 +735,8 @@ export default api;
       approved_plan: demoPreview.plan,
       approved_api_spec: demoPreview.api_spec,
       approved_demo_spec: demoPreview.demo_spec,
+      approved_sdlc_report: demoPreview.sdlc_report || null,
+      sdlc_approved: true,
     });
   };
 
@@ -957,9 +969,9 @@ export default api;
           
           {/* STATE 1: Empty state (No code generated and no active demo preview) */}
           {!files && !demoPreview && (
-            <div className={`flex-1 flex items-center justify-center relative overflow-hidden p-8 ${isLight ? "bg-gradient-to-br from-slate-50 via-white to-blue-50/50" : "bg-gradient-to-br from-[#0c0e17] via-[#121420] to-[#151829]"}`}>
-              <div className="max-w-xl w-full text-center space-y-6 relative z-10">
-                <div className={`inline-flex p-3.5 rounded-2xl border mb-2 shadow-inner ${isLight ? "bg-blue-50 border-blue-200 text-blue-600" : "bg-blue-500/10 border-blue-500/20 text-blue-400"}`}>
+            <div className={`flex-1 flex items-center justify-center relative overflow-y-auto p-8 ${isLight ? "bg-gradient-to-br from-slate-50 via-white to-blue-50/50" : "bg-gradient-to-br from-[#0c0e17] via-[#121420] to-[#151829]"}`}>
+              <div className="max-w-2xl w-full text-center space-y-6 relative z-10 my-auto">
+                <div className={`inline-flex p-3.5 rounded-2xl border mb-1 shadow-inner ${isLight ? "bg-blue-50 border-blue-200 text-blue-600" : "bg-blue-500/10 border-blue-500/20 text-blue-400"}`}>
                   <Cpu className="w-10 h-10 animate-pulse" />
                 </div>
                 
@@ -967,16 +979,44 @@ export default api;
                   <h1 className={`text-3xl font-extrabold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
                     Full-Stack AI Application Developer
                   </h1>
-                  <p className={`text-sm leading-relaxed max-w-md mx-auto ${isLight ? "text-slate-600" : "text-gray-400"}`}>
-                    Type a prompt or attach files to engineer both a <span className={`font-semibold ${isLight ? "text-blue-600" : "text-blue-400"}`}>React Frontend</span> and a complete <span className={`font-semibold ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>Express REST Backend</span> with real-time preview.
+                  <p className={`text-sm leading-relaxed max-w-lg mx-auto ${isLight ? "text-slate-600" : "text-gray-400"}`}>
+                    Describe <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>any web application</span> — storefront, kanban board, chat community, interactive quiz/game, SaaS portal, or custom tool — to engineer a matching <span className={`font-semibold ${isLight ? "text-blue-600" : "text-blue-400"}`}>React Frontend</span> and <span className={`font-semibold ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>Express REST Backend</span>.
                   </p>
                 </div>
 
-                {/* Preset Suggestions */}
-                <div className="pt-2 text-left">
+                {/* Open-Ended Center Prompt Box */}
+                <div className={`p-2 rounded-2xl border shadow-lg text-left ${isLight ? "bg-white border-slate-200" : "bg-[#151828]/90 border-gray-800"}`}>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          if (!loading && (prompt.trim() || attachments.length > 0)) handleGenerate();
+                        }
+                      }}
+                      placeholder="Describe ANY full-stack app (e.g., Podcast player with playlists, Hotel booking, Budget splitter, Bug tracker...)"
+                      className={`flex-1 bg-transparent px-3 py-2.5 text-sm outline-none ${isLight ? "text-slate-900 placeholder-slate-400" : "text-white placeholder-gray-500"}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleGenerate()}
+                      disabled={loading || (!prompt.trim() && attachments.length === 0)}
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shrink-0 transition"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Preview App</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Diverse Inspiration Prompts */}
+                <div className="pt-1 text-left">
                   <div className={`text-xs font-semibold uppercase tracking-wider mb-2.5 flex items-center space-x-1.5 ${isLight ? "text-slate-500" : "text-gray-500"}`}>
                     <Sparkles className={`w-3 h-3 ${isLight ? "text-blue-600" : "text-blue-400"}`} />
-                    <span>Try an example prompt:</span>
+                    <span>Or try a quick inspiration across different app types:</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {presetPrompts.map((preset, idx) => (
@@ -998,10 +1038,12 @@ export default api;
           {/* STATE 1B: Demo Picture Approval View */}
           {!files && demoPreview && (
             <DemoPreview
+              key={demoPreview.prompt}
               demoSpec={demoPreview.demo_spec}
               demoImage={demoPreview.demo_image}
               demoImages={demoPreview.demo_images}
               apiSpec={demoPreview.api_spec}
+              sdlcReport={demoPreview.sdlc_report || null}
               uiTheme={uiTheme}
               loading={loading}
               onAccept={handleAcceptDemo}
@@ -1523,7 +1565,7 @@ export default api;
 
             <button
               onClick={() => handleGenerate()}
-              disabled={loading}
+              disabled={loading || (!prompt.trim() && attachments.length === 0)}
               className="flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-xl transition-all shadow-lg hover:shadow-blue-500/25 active:scale-[0.98] text-xs flex items-center justify-center space-x-2"
             >
               {loading ? (

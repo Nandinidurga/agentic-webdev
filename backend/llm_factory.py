@@ -121,7 +121,7 @@ def get_llm(temperature: float = 0.2, max_tokens: int = 8192):
                 "model": groq_model,
                 "temperature": temperature,
                 "groq_api_key": groq_api_key,
-                "max_tokens": min(max_tokens, 8192),
+                "max_tokens": min(max_tokens, 16384),
                 "max_retries": 1,
             }
             if "gpt-oss" in groq_model.lower():

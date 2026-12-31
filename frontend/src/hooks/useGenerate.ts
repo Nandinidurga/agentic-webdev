@@ -31,7 +31,7 @@ export function useGenerate() {
   });
 
   const handleGenerate = async (customPrompt?: string) => {
-    const promptToUse = (customPrompt || prompt).trim() || PRESET_PROMPTS[0];
+    const promptToUse = (customPrompt || prompt).trim();
     if (!promptToUse) return;
 
     setLoading(true);

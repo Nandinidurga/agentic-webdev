@@ -221,12 +221,49 @@ def reviewer_node(state):
         if ast_report.get("parserAvailable"):
             for ast_err in ast_report.get("errors") or []:
                 if "Export Mismatch" in ast_err or "imports missing module" in ast_err:
+                    file_match = re.search(r"`(/[^`\s]+)`", ast_err)
+                    err_file = file_match.group(1) if file_match else "/App.js"
                     structured_errors.append(
                         {
-                            "file": "/App.js",
+                            "file": err_file,
                             "line": 1,
                             "rule": "syntax",
                             "message": ast_err,
+                        }
+                    )
+
+        # 6. Anti-stub completeness gate: reject placeholder text in generated UI files
+        stub_patterns = (
+            r"this area would contain",
+            r"would contain crud",
+            r"crud tables?\s+(?:go|would go|for .*)\s*here",
+            r"content goes here",
+            r"coming soon",
+            r"to be implemented",
+            r"under construction",
+            r"placeholder for\s+[a-z]+",
+        )
+        stub_regex = re.compile("|".join(stub_patterns), re.IGNORECASE)
+        for path, code in files.items():
+            lower = path.lower()
+            if (
+                isinstance(code, str)
+                and not lower.startswith("/server")
+                and "server.js" not in lower
+                and lower.endswith((".js", ".jsx", ".ts", ".tsx"))
+            ):
+                match = stub_regex.search(code)
+                if match:
+                    line_no = code[: match.start()].count("\n") + 1
+                    structured_errors.append(
+                        {
+                            "file": path,
+                            "line": line_no,
+                            "rule": "syntax",
+                            "message": (
+                                f"Stub/placeholder text detected in `{path}` ('{match.group(0)}'). "
+                                "Replace placeholders with complete interactive UI (tables, filters, forms, or charts)."
+                            ),
                         }
                     )
 
