@@ -980,36 +980,23 @@ export default api;
                     Full-Stack AI Application Developer
                   </h1>
                   <p className={`text-sm leading-relaxed max-w-lg mx-auto ${isLight ? "text-slate-600" : "text-gray-400"}`}>
-                    Describe <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>any web application</span> — storefront, kanban board, chat community, interactive quiz/game, SaaS portal, or custom tool — to engineer a matching <span className={`font-semibold ${isLight ? "text-blue-600" : "text-blue-400"}`}>React Frontend</span> and <span className={`font-semibold ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>Express REST Backend</span>.
+                    Use the <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>AI Copilot</span> panel on the right to describe <span className={`font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>any web application</span> (or attach schemas/PDFs/images) and engineer a matching <span className={`font-semibold ${isLight ? "text-blue-600" : "text-blue-400"}`}>React Frontend</span> and <span className={`font-semibold ${isLight ? "text-indigo-600" : "text-indigo-400"}`}>Express REST Backend</span>.
                   </p>
-                </div>
-
-                {/* Open-Ended Center Prompt Box */}
-                <div className={`p-2 rounded-2xl border shadow-lg text-left ${isLight ? "bg-white border-slate-200" : "bg-[#151828]/90 border-gray-800"}`}>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          if (!loading && (prompt.trim() || attachments.length > 0)) handleGenerate();
-                        }
-                      }}
-                      placeholder="Describe ANY full-stack app (e.g., Podcast player with playlists, Hotel booking, Budget splitter, Bug tracker...)"
-                      className={`flex-1 bg-transparent px-3 py-2.5 text-sm outline-none ${isLight ? "text-slate-900 placeholder-slate-400" : "text-white placeholder-gray-500"}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleGenerate()}
-                      disabled={loading || (!prompt.trim() && attachments.length === 0)}
-                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center space-x-1.5 shrink-0 transition"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Preview App</span>
-                    </button>
-                  </div>
+                  {!showChat && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChat(true);
+                          setTimeout(() => promptInputRef.current?.focus(), 50);
+                        }}
+                        className="inline-flex items-center space-x-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-md transition"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Open Prompt Sidebar</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Diverse Inspiration Prompts */}
@@ -1581,8 +1568,6 @@ export default api;
                       ? "Apply Changes"
                       : demoPreview
                       ? "Update Demo Picture"
-                      : prompt.trim() || attachments.length > 0
-                      ? "Show Demo Picture"
                       : "Show Demo Picture"}
                   </span>
                 </>
