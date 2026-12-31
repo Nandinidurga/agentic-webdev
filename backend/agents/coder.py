@@ -15,6 +15,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from agents.sdlc_gate import format_sdlc_rules_for_coder
 from file_parser import parse_delimited_files
 from langchain_core.messages import HumanMessage, SystemMessage
 from llm_factory import get_llm
@@ -116,15 +117,21 @@ def is_backend_error(err: Any) -> bool:
     return "route" in err_str or "server" in err_str or "backend" in err_str
 
 
-def extract_files_from_errors(errors: list[Any], default_files: list[str]) -> list[str]:
-    """Extracts specific file paths explicitly named in structured errors."""
+def extract_files_from_errors(
+    errors: list[Any], default_files: list[str], known_files: list[str] | None = None
+) -> list[str]:
+    """Extracts specific file paths explicitly named in structured errors, including custom /components/* files."""
+    allowed_set = set(default_files) | set(known_files or [])
+    is_frontend_side = "/App.js" in default_files
     named_files: set[str] = set()
     for err in errors:
         if isinstance(err, dict):
             f = str(err.get("file", "")).strip()
             if f and f != "general":
                 norm = f if f.startswith("/") else f"/{f}"
-                if norm in default_files:
+                if norm in allowed_set or (
+                    is_frontend_side and not norm.lower().startswith("/server") and "server.js" not in norm.lower()
+                ):
                     named_files.add(norm)
             elif err.get("rule") == "route-contract" and "/server.js" in default_files:
                 named_files.add("/server.js")
@@ -166,6 +173,75 @@ def _format_attachments_text(attachments: list[dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
+_ACCENT_TAILWIND_MAP = {
+    "blue": "gradient `from-blue-500 to-indigo-500`, solid `bg-blue-600`, badge `text-blue-600 bg-blue-500/15`",
+    "emerald": "gradient `from-emerald-500 to-teal-500`, solid `bg-emerald-600`, badge `text-emerald-500 bg-emerald-500/15`",
+    "violet": "gradient `from-violet-500 to-indigo-500`, solid `bg-violet-600`, badge `text-violet-500 bg-violet-500/15`",
+    "amber": "gradient `from-amber-500 to-orange-500`, solid `bg-amber-600`, badge `text-amber-500 bg-amber-500/15`",
+    "rose": "gradient `from-rose-500 to-pink-500`, solid `bg-rose-600`, badge `text-rose-500 bg-rose-500/15`",
+    "cyan": "gradient `from-cyan-500 to-blue-500`, solid `bg-cyan-600`, badge `text-cyan-500 bg-cyan-500/15`",
+}
+
+
+def _format_demo_blueprint(
+    demo_spec: dict[str, Any] | None, api_spec: list[dict[str, Any]], ui_theme: str
+) -> str:
+    """Formats the approved Demo Picture archetype & visual contract so the React UI matches both the demo and prompt."""
+    if not isinstance(demo_spec, dict) or not demo_spec:
+        return ""
+
+    app_name = demo_spec.get("appName") or "Full-Stack Studio App"
+    archetype = str(demo_spec.get("archetype") or "dashboard").lower()
+    tagline = demo_spec.get("tagline") or ""
+    accent = str(demo_spec.get("accent") or "blue").lower()
+    accent_classes = _ACCENT_TAILWIND_MAP.get(accent, _ACCENT_TAILWIND_MAP["blue"])
+    kpis = demo_spec.get("kpis") or []
+    views = [
+        v for v in (demo_spec.get("views") or [])
+        if isinstance(v, dict) and v.get("id") != "login" and v.get("layout") != "auth"
+    ]
+
+    theme_tokens = (
+        "LIGHT MODE tokens matching Demo Picture: page canvas `bg-slate-50`, navigation & header `bg-white border-slate-200`, cards `bg-white border border-slate-200 rounded-2xl`, inputs `bg-slate-50 border-slate-200`, text `text-slate-900` / `text-slate-500`."
+        if ui_theme == "light"
+        else "DARK MODE tokens matching Demo Picture: page canvas `bg-[#090d16]`, navigation `bg-[#0d1322] border-slate-800`, header `bg-[#0b101d] border-slate-800`, cards `bg-slate-900/90 border border-slate-800 rounded-2xl`, inputs `bg-[#0b1120] border-slate-800`, text `text-slate-50` / `text-slate-400`."
+    )
+
+    view_lines = "\n".join(
+        f"  * id='{v.get('id')}' | Title='{v.get('title')}' | layout='{v.get('layout', 'interactive')}' | {v.get('description', '')}"
+        for v in views[:6]
+    )
+    kpi_lines = ", ".join(f"{k.get('label')} ({k.get('trend', '')})" for k in kpis[:4])
+
+    layout_guides: list[str] = []
+    seen_layouts = {str(v.get("layout", "")).lower() for v in views}
+    if "storefront" in seen_layouts:
+        layout_guides.append("- `storefront` views: Responsive product/catalog card grid with search, category filter pills, price/stock badges, add-to-cart/select actions, and interactive cart/order drawer.")
+    if "kanban" in seen_layouts:
+        layout_guides.append("- `kanban` views: Multi-column workflow board with move/stage controls, add-card modal, priority tags, and search/filter.")
+    if "feed" in seen_layouts:
+        layout_guides.append("- `feed` views: Channel/thread list + chronological message/post stream + working publish/reply/reaction composer.")
+    if "interactive" in seen_layouts:
+        layout_guides.append("- `interactive` views: Rich interactive primary workspace stage authentic to the prompt (e.g. quiz runner, player controls, editor, calculator, booking grid, or game board) paired with live state/history.")
+    if "dashboard" in seen_layouts:
+        layout_guides.append(f"- `dashboard` views: 4-column KPI summary ({kpi_lines or 'domain KPIs'}), visual chart/progress widgets, and recent domain activity.")
+    if "table" in seen_layouts:
+        layout_guides.append("- `table` views: Search + filter pills + `+ Add` button + full-width directory table with Edit/Delete actions and modal form.")
+    if "analytics" in seen_layouts:
+        layout_guides.append("- `analytics` views: Live domain summary metrics, trend chart, and segment breakdown bars.")
+
+    return (
+        f"ADAPTIVE DEMO PICTURE VISUAL BLUEPRINT (ARCHETYPE: `{archetype}` — MATCH THIS DOMAIN & DESIGN):\n"
+        f"- App Branding: `{app_name}` (`{tagline}`), navigation monogram (`{app_name[:1].upper()}`), accent ({accent}): {accent_classes}.\n"
+        f"- {theme_tokens}\n"
+        f"- Footer Status Badge: green dot + `Express + React Ready` + `{len(api_spec or [])} REST APIs`.\n"
+        f"- Header Bar: Active view title + subtitle on left; contextual search/primary CTA + user badge & Sign Out on right.\n"
+        f"- Exact Navigation Views (match lowercase IDs identically in nav & App.js):\n{view_lines}\n"
+        + ("\n".join(layout_guides) + "\n" if layout_guides else "")
+        + "- Login View (`/components/LoginView.js`): Centered `rounded-2xl` auth card with `Sign In` / `Create Account` toggle tabs, Email/Password inputs, gradient CTA button, and One-Click Demo Login (`admin@demo.com` / `Demo@123`)."
+    )
+
+
 def generate_backend(
     plan: str,
     context: str,
@@ -176,6 +252,7 @@ def generate_backend(
     previous_files: dict[str, str] | None = None,
     cancel_event: Any | None = None,
     attachments_text: str = "",
+    sdlc_guidance: str = "",
 ) -> str:
     """Generates Node.js/Express backend files in delimited format."""
     if cancel_event and cancel_event.is_set():
@@ -218,7 +295,12 @@ Key Technical Context:
 
 REQUIRED BACKEND FILES:
 1. `/server.js`: Complete Node.js / Express.js server.
-   * MUST require 'express' and 'cors', and use `app.use(cors())` and `app.use(express.json())`.
+   * MUST require ONLY `'express'`, `'cors'`, and Node built-ins (like `'crypto'`). NEVER require `'bcrypt'` or `'jsonwebtoken'`; use built-in `'crypto'` or simple tokens cleanly.
+   * Use `app.use(cors())` and `app.use(express.json())`.
+   * MUST include an in-memory `users` array seeded with 2 demo accounts (e.g. `admin@demo.com` / `Demo@123` and `user@demo.com` / `User@123` with domain roles) and implement:
+     - `POST /api/auth/login` (validates email & password, returns `401` on invalid credentials or `200` with `{{ token, user: {{ id, name, email, role }} }}`)
+     - `POST /api/auth/register` (validates name/email/password, returns `201` with `{{ token, user }}`)
+     - `GET /api/auth/me` (returns current user profile or `401`)
    * MUST define in-memory storage array/object initialized with 5-8 rich, domain-specific seed items per entity.
    * MUST implement all REST endpoints from the API specification (GET all, GET by id, POST create, PUT/PATCH update, DELETE, `/api/analytics`).
    * MUST include `GET /api/health` returning `{{ status: "ok", uptime: process.uptime() }}`.
@@ -242,7 +324,8 @@ Emit each file inside delimited blocks without markdown commentary:
 
         prompt = (
             f"Plan & Requirements:\n{plan}\n\n"
-            f"Target API Specification:\n{api_spec_str}\n\n"
+            + (f"Approved SDLC & Software Engineering Rules (MUST FOLLOW):\n{sdlc_guidance}\n\n" if sdlc_guidance else "")
+            + f"Target API Specification:\n{api_spec_str}\n\n"
             + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
             + f"Previous Reviewer Errors to Resolve:\n{formatted_errors}\n\n"
             + "Emit all backend files now in delimited blocks:"
@@ -276,6 +359,8 @@ def generate_frontend(
     cancel_event: Any | None = None,
     ui_theme: str = "dark",
     attachments_text: str = "",
+    sdlc_guidance: str = "",
+    demo_blueprint: str = "",
 ) -> str:
     """Generates React client files in delimited format."""
     if cancel_event and cancel_event.is_set():
@@ -326,30 +411,54 @@ Key Technical Context:
 REQUIRED FRONTEND FILES:
 1. `/services/api.js`: The central ES module API client.
    * Export BOTH named async helper functions AND default/named `api` object (`export const api = {{ ... }}; export default api;`) matching the exact REST endpoints in the API specification.
+   * MUST implement dual-mode `login(email, password)` calling `fetch('http://localhost:5000/api/auth/login', ...)` and `register(name, email, password)` calling `fetch('http://localhost:5000/api/auth/register', ...)` with in-memory fallback supporting `admin@demo.com` / `Demo@123` and new user registration inside Sandpack!
+   * Write explicit literal `/api/...` paths directly in each method (avoid dynamic `/api${{endpoint}}` wrappers).
    * Maintain a stateful in-memory mock store with 5-8 domain seed items. Attempt `fetch('http://localhost:5000' + endpoint)`. If fetch fails, mutate/read the stateful local mock store and ALWAYS return realistic JSON. NEVER return undefined!
-2. `/App.js`: Main React application component.
-   * MUST be named `/App.js`. MUST import `./styles.css` and `./services/api.js`.
-   * Do NOT use `react-router-dom` — use React `useState` view switching so multi-view navigation works cleanly inside Sandpack!
-   * Organize UI cleanly into modular components (`/components/Sidebar.js`, `/components/Header.js`, `/components/OverviewView.js`, `/components/ManagementView.js`, `/components/DetailModal.js`) and match default vs named imports strictly.
+2. `/components/LoginView.js`: Modern, branded Login & Sign-Up authentication page (`export default function LoginView({{ onLoginSuccess }})`).
+   * Includes Email + Password inputs, Login / Create Account mode toggle (Name field shown in Register mode), inline error message display, and a prominent **"One-Click Demo Login"** button displaying `admin@demo.com` / `Demo@123` so reviewers can test immediately!
+   * Styled cleanly matching the target theme ({theme_guidance}).
+3. `/App.js`: Main React application component.
+   * MUST be named `/App.js`. MUST import `./styles.css`, `./services/api.js`, and `./components/LoginView.js`.
+   * Maintain `const [authUser, setAuthUser] = useState(null);` (and restore/persist session safely in `localStorage` if available, inside try/catch). When `!authUser`, render `<LoginView onLoginSuccess={{setAuthUser}} />` BEFORE showing the main dashboard!
+   * Once signed in, render the persistent Sidebar + Header (including logged-in user badge and a working **Sign Out** button that clears `authUser` back to `<LoginView />`) + multi-view workspace using React `useState` view switching (NEVER `react-router-dom`).
+   * **CRITICAL COMPLETENESS & DOMAIN AUTHENTICITY RULE (ZERO STUBS / ZERO PLACEHOLDERS):**
+     - Build the UI authentically for WHATEVER prompt was requested—use the exact interactive widgets suited to that domain (e.g. product cards & cart/checkout drawer for storefronts, move/column cards for kanban boards, thread list & message composer for chat/social, interactive quiz/game/player/editor stage for tools/games, or KPI charts & CRUD tables for operational portals).
+     - Implement ALL planned views completely inside modular files under `/components/*.js`!
+     - **NEVER** emit stub text like `"This area would contain..."`, `"Coming soon"`, `"Placeholder"`, `"TODO"`, or empty containers for ANY view!
+     - Match lowercase view IDs identically between navigation items and `App.js` view rendering.
+   * Keep UI modular (e.g. `/components/LoginView.js`, navigation/header component, plus bespoke domain feature components and modals tailored to the prompt) and match default vs named imports strictly.
    * Initialize collections defensively: `const [items, setItems] = useState([]);`.
    * Defensive rendering: `(items || []).map(...)`. Format numbers safely: `(Number(val) || 0).toFixed(2)`.
    * Use valid standard `lucide-react` icon names only.
    * {theme_guidance}
-3. `/styles.css`: Clean base CSS scrollbars/transitions (do NOT include `@tailwind` directives or `overflow: hidden` on `body`).
-4. `/package.json`: Client package.json specifying pinned dependencies: {{ "dependencies": {{ "react": "18.3.1", "react-dom": "18.3.1", "lucide-react": "0.453.0" }} }}.
+4. Modular `/components/*.js` files tailored to the prompt: Fully implemented interactive UI modules (NO placeholders).
+5. `/styles.css`: Clean base CSS scrollbars/transitions (do NOT include `@tailwind` directives or `overflow: hidden` on `body`).
+6. `/package.json`: Client package.json specifying pinned dependencies: {{ "dependencies": {{ "react": "18.3.1", "react-dom": "18.3.1", "lucide-react": "0.453.0" }} }}.
 
 CRITICAL FORMAT RULES:
-Emit each file inside delimited blocks without markdown commentary:
+Emit EVERY file inside delimited blocks without markdown commentary (tailor component names under `/components/` to the user's prompt):
 === FILE: /services/api.js ===
 <complete unescaped api client code>
 === END FILE ===
 
-=== FILE: /App.js ===
-<complete unescaped React App code>
+=== FILE: /components/LoginView.js ===
+<branded Login / Sign-Up component>
 === END FILE ===
 
-=== FILE: /components/Sidebar.js ===
-<modular sidebar component>
+=== FILE: /components/NavigationShell.js ===
+<sidebar / top navigation & user header component>
+=== END FILE ===
+
+=== FILE: /components/PrimaryWorkspace.js ===
+<authentic primary domain feature — storefront grid, kanban board, chat stream, quiz/game stage, or overview dashboard>
+=== END FILE ===
+
+=== FILE: /components/SecondaryWorkspace.js ===
+<additional domain feature / analytics / cart drawer / modal components — emit additional /components/*.js blocks as needed>
+=== END FILE ===
+
+=== FILE: /App.js ===
+<complete unescaped React App code gating on authUser and wiring every view without stubs>
 === END FILE ===
 
 === FILE: /styles.css ===
@@ -362,8 +471,10 @@ Emit each file inside delimited blocks without markdown commentary:
 
         prompt = (
             f"Plan & Requirements:\n{plan}\n\n"
-            f"Target UI Theme: {ui_theme.upper()} MODE\n\n"
-            f"Target API Specification:\n{api_spec_str}\n\n"
+            + (f"{demo_blueprint}\n\n" if demo_blueprint else "")
+            + (f"Approved SDLC & Software Engineering Rules (MUST FOLLOW):\n{sdlc_guidance}\n\n" if sdlc_guidance else "")
+            + f"Target UI Theme: {ui_theme.upper()} MODE\n\n"
+            + f"Target API Specification:\n{api_spec_str}\n\n"
             + (f"User Uploaded Reference Files:\n{attachments_text}\n\n" if attachments_text else "")
             + f"Previous Reviewer Errors to Resolve:\n{formatted_errors}\n\n"
             + "Emit all frontend files now in delimited blocks:"
@@ -444,15 +555,17 @@ def coder_node(state: dict[str, Any]) -> dict[str, Any]:
         f"--- CODER AGENT (PARALLEL DUAL GENERATION, ATTEMPT {current_attempt}, TIMEOUT {attempt_timeout}s) ---",
         flush=True,
     )
-    plan = state.get("plan", "")[:3200]
+    plan = state.get("plan", "")[:7000]
     ui_theme = "light" if state.get("ui_theme", "dark") == "light" else "dark"
     attachments_text = _format_attachments_text(state.get("attachments") or [])
+    sdlc_guidance = format_sdlc_rules_for_coder(state.get("sdlc_report"))
+    api_spec = state.get("api_spec", [])
+    demo_blueprint = _format_demo_blueprint(state.get("demo_spec"), api_spec, ui_theme)
 
     max_context_tokens = int(os.getenv("MAX_CONTEXT_TOKENS", "2500"))
     context = build_budgeted_context(state, max_tokens=max_context_tokens)
 
     raw_errors = state.get("errors", [])
-    api_spec = state.get("api_spec", [])
     api_spec_str = json.dumps(api_spec, indent=2) if api_spec else "Derive REST endpoints based on plan."
 
     # Previous files from prior attempts or Refine Mode existing_files
@@ -470,19 +583,27 @@ def coder_node(state: dict[str, Any]) -> dict[str, Any]:
         }
 
     is_retry = bool(prev_files) and bool(raw_errors) and current_attempt > 1
-    llm = get_llm()
+    llm = get_llm(max_tokens=16384)
 
     if is_retry:
         backend_errors = [e for e in raw_errors if is_backend_error(e)]
         frontend_errors = [e for e in raw_errors if not is_backend_error(e)]
 
         backend_req_files = (
-            extract_files_from_errors(backend_errors, REQUIRED_BACKEND_FILES)
+            extract_files_from_errors(
+                backend_errors,
+                REQUIRED_BACKEND_FILES,
+                list(prev_backend_files.keys()),
+            )
             if backend_errors
             else []
         )
         frontend_req_files = (
-            extract_files_from_errors(frontend_errors, REQUIRED_FRONTEND_FILES)
+            extract_files_from_errors(
+                frontend_errors,
+                REQUIRED_FRONTEND_FILES,
+                list(prev_frontend_files.keys()),
+            )
             if frontend_errors
             else []
         )
@@ -522,6 +643,7 @@ def coder_node(state: dict[str, Any]) -> dict[str, Any]:
                 prev_backend_files if is_retry else None,
                 cancel_event,
                 attachments_text,
+                sdlc_guidance,
             )
         if run_frontend:
             print(
@@ -540,6 +662,8 @@ def coder_node(state: dict[str, Any]) -> dict[str, Any]:
                 cancel_event,
                 ui_theme,
                 attachments_text,
+                sdlc_guidance,
+                demo_blueprint,
             )
 
         if futures:

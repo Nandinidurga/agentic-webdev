@@ -11,6 +11,8 @@ class AgentState(TypedDict, total=False):
     demo_spec: dict[str, Any]
     demo_image: str
     demo_images: dict[str, str]
+    sdlc_report: dict[str, Any]
+    sdlc_approved: bool
     context: str
     rag_chunks: list[dict[str, Any]]
     code: str

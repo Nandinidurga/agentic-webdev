@@ -177,3 +177,16 @@ def test_shared_cancel_event_aborts_coder_immediately():
 
     with pytest.raises(TimeoutError, match="shared cancel flag is active"):
         coder_node(state)
+
+
+def test_extract_files_from_errors_preserves_custom_component_paths():
+    """Custom /components/*.js files named in errors must be preserved for targeted regeneration."""
+    errors = [
+        {"file": "/components/KanbanBoard.js", "line": 12, "rule": "syntax", "message": "Unexpected token"}
+    ]
+    targets = extract_files_from_errors(
+        errors,
+        REQUIRED_FRONTEND_FILES,
+        ["/App.js", "/components/KanbanBoard.js", "/components/LoginView.js", "/services/api.js"],
+    )
+    assert targets == ["/components/KanbanBoard.js"]

@@ -315,12 +315,13 @@ def validate_syntax(files: dict[str, str]) -> list[StructuredError]:
 
         # 2. Frontend check using esbuild (App.js, api.js, components, etc.)
         else:
-            with tempfile.NamedTemporaryFile(suffix=".jsx" if "app" in lower or ".jsx" in lower else ".js", delete=False, mode="w", encoding="utf-8") as tmp:
+            suffix = ".tsx" if lower.endswith(".tsx") else (".ts" if lower.endswith(".ts") else ".jsx")
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False, mode="w", encoding="utf-8") as tmp:
                 tmp_path = tmp.name
                 tmp.write(code)
 
             try:
-                loader = "jsx" if ("app" in lower or ".jsx" in lower or ".tsx" in lower) else "js"
+                loader = "tsx" if lower.endswith(".tsx") else ("ts" if lower.endswith(".ts") else "jsx")
                 proc = subprocess.run(
                     ["node", checker_script, tmp_path, loader],
                     capture_output=True,
@@ -440,8 +441,9 @@ def validate_route_contract(files: dict[str, str], api_spec: list[dict[str, Any]
     if api_client_code:
         clean_api_code = remove_js_comments(api_client_code)
 
-        template_pattern = re.compile(r'`([^`]+)`')
-        quoted_pattern = re.compile(r'[\'"]([^\'"]+)[\'"]')
+        template_pattern = re.compile(r'`([^`\n]+)`')
+        single_quoted_pattern = re.compile(r"'([^'\n]+)'")
+        double_quoted_pattern = re.compile(r'"([^"\n]+)"')
 
         extracted_calls = []
 
@@ -452,37 +454,50 @@ def validate_route_contract(files: dict[str, str], api_spec: list[dict[str, Any]
             if "/api" in content:
                 extracted_calls.append((content, line_no, True))
 
-        # Find quoted literals with line numbers
-        for m in quoted_pattern.finditer(clean_api_code):
-            content = m.group(1)
-            line_no = api_client_code[:m.start()].count('\n') + 1
-            if "/api" in content:
-                extracted_calls.append((content, line_no, False))
+        # Find single-line quoted literals with line numbers
+        for pat in (single_quoted_pattern, double_quoted_pattern):
+            for m in pat.finditer(clean_api_code):
+                content = m.group(1)
+                line_no = api_client_code[:m.start()].count('\n') + 1
+                if "/api" in content:
+                    extracted_calls.append((content, line_no, False))
 
         for raw_url, line_no, is_template in extracted_calls:
             api_idx = raw_url.find('/api')
             if api_idx == -1:
                 continue
             path_part = raw_url[api_idx:]
-            
-            # Strip query string
+
+            # Strip query string and inline query-builder templates (`${cond ? '?...' : ''}`, `${query}`, `${qs}`, `${params}`)
+            path_part = re.sub(r'\$\{[^}]*\?[^}]*\}', '', path_part)
+            path_part = re.sub(
+                r'\$\{\s*(?:query|qs|params|search|filter|queryString|urlParams)[A-Za-z0-9_.]*\s*\}\s*$',
+                '',
+                path_part,
+                flags=re.IGNORECASE,
+            )
             path_part = path_part.split('?')[0].strip()
+
+            # Skip bare API base strings or generic wrapper expressions like `/api`, `/api/v1`, or `/api${endpoint}`
+            if not path_part or path_part in ("/api", "/api/", "/api/v1", "/api/v1/") or re.match(r'^/api(?:/v\d+)?/?\$\{[^}]+\}\s*$', path_part):
+                continue
 
             candidate_paths: set[str] = set()
 
             if is_template:
-                # Check for trailing ${...} parameter
+                # Single-line nested backtick handling or trailing ${...} param (could be /:id OR optional query suffix)
                 trailing_param = re.search(r'/\$\{[^}]+\}\s*$', path_part)
                 if trailing_param:
-                    # Treat trailing ${...} as an optional parameter:
-                    # Candidate 1: parameterized route -> /path/:id
                     p_with_id = path_part[:trailing_param.start()] + '/:id'
                     candidate_paths.add(normalize_route_path(p_with_id))
-                    # Candidate 2: base route without param -> /path
                     p_without_id = path_part[:trailing_param.start()]
                     candidate_paths.add(normalize_route_path(p_without_id))
+                elif re.search(r'\$\{[^}]+\}\s*$', path_part):
+                    # Direct suffix like `/api/patients${queryStr}` without leading slash -> could be base route or /:id
+                    p_base = re.sub(r'\$\{[^}]+\}\s*$', '', path_part)
+                    candidate_paths.add(normalize_route_path(p_base))
+                    candidate_paths.add(normalize_route_path(f"{p_base}/:id"))
                 else:
-                    # Replace intermediate ${...} with :id
                     normalized = re.sub(r'\$\{[^}]+\}', ':id', path_part)
                     candidate_paths.add(normalize_route_path(normalized))
             else:

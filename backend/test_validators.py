@@ -665,3 +665,22 @@ def test_validator_unavailable_when_esbuild_unresolved(monkeypatch):
     assert len(errors) == 1
     assert errors[0]["rule"] == "validator-unavailable"
     assert "esbuild" in errors[0]["message"]
+
+
+def test_route_contract_allows_dynamic_query_string_suffix():
+    """Client URLs like `/api/patients${query}` or `/api/books${params}` must match base `/api/patients` / `/api/books`."""
+    files = {
+        "/server.js": (
+            "const express = require('express');\n"
+            "const app = express();\n"
+            "app.get('/api/patients', (req, res) => res.json([]));\n"
+            "app.get('/api/books/:id', (req, res) => res.json({}));\n"
+        ),
+        "/services/api.js": (
+            "const API = 'http://localhost:5000';\n"
+            "export const getPatients = (query = '') => fetch(`${API}/api/patients${query}`);\n"
+            "export const getBook = (id) => fetch(`${API}/api/books/${id}`);\n"
+        ),
+    }
+    errors = validate_route_contract(files, [{"method": "GET", "path": "/api/patients"}])
+    assert errors == []
